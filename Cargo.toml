@@ -11,3 +11,21 @@ categories = []
 keywords = []
 
 [dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+unwrap_used = "deny"
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+use_self = "allow"
+if_not_else = "allow"
+redundant_else = "allow"
+too_many_lines = "allow"
+cast_sign_loss = "allow"
+cast_possible_truncation = "allow"
+struct_excessive_bools = "allow"
+iter_with_drain = "allow"
