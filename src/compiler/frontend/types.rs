@@ -5,6 +5,8 @@
 use std::ffi::c_int;
 use std::fmt;
 
+use crate::compiler::frontend::ast::Type;
+
 /// Value of a _C_ constant.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum ConstantValue {
@@ -13,6 +15,13 @@ pub enum ConstantValue {
 }
 
 impl ConstantValue {
+    #[must_use]
+    pub const fn ty(self) -> Type {
+        match self {
+            ConstantValue::Int(_) => Type::Int,
+        }
+    }
+
     #[must_use]
     pub const fn as_i64(self) -> i64 {
         match self {

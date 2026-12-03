@@ -1,0 +1,363 @@
+//! Abstract Syntax Tree
+//!
+//! Compiler pass that parses a stream of tokens into an abstract syntax tree
+//! (_AST_).
+
+use std::fmt;
+
+use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
+
+use crate::compiler::frontend::types::ConstantValue;
+use crate::{Context, Result, fmt_err, fmt_token_err};
+
+/// Abstract Syntax Tree (_AST_).
+#[derive(Debug)]
+pub struct AST<'a> {
+    pub program: Function<'a>,
+}
+
+impl fmt::Display for AST<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "Program")?;
+
+        self.program.fmt_with_indent(f, 2)?;
+
+        Ok(())
+    }
+}
+
+/// _AST_ function.
+#[derive(Debug)]
+pub struct Function<'a> {
+    pub ty: Type,
+    pub ident: (String, Token<'a>),
+    pub body: Statement,
+}
+
+impl Function<'_> {
+    fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
+        let pad = "  ".repeat(indent);
+        let param = "void";
+
+        writeln!(f, "{pad}{} {:?}({param})", self.ty, self.ident.0)?;
+
+        self.body.fmt_with_indent(f, indent + 2)?;
+
+        Ok(())
+    }
+}
+
+/// _AST_ statement.
+#[derive(Debug)]
+pub enum Statement {
+    Return(Expression),
+}
+
+impl Statement {
+    fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
+        let pad = "  ".repeat(indent);
+
+        match self {
+            Statement::Return(expr) => {
+                writeln!(f, "{pad}Return {expr}")
+            }
+        }
+    }
+}
+
+/// _AST_ expression.
+#[derive(Debug, Clone)]
+pub enum Expression {
+    Constant(ConstantValue),
+}
+
+impl fmt::Display for Expression {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Expression::Constant(v) => write!(f, "{}({v})", v.ty()),
+        }
+    }
+}
+
+/// _AST_ type specifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    Int,
+}
+
+impl<'a> TryFrom<Token<'a>> for Type {
+    type Error = Token<'a>;
+
+    fn try_from(token: Token<'a>) -> std::result::Result<Self, Self::Error> {
+        match token.ty {
+            TokenType::Keyword(Reserved::Int) => Ok(Self::Int),
+            _ => Err(token),
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::Int => write!(f, "Int"),
+        }
+    }
+}
+
+/// Parses an abstract syntax tree (_AST_) from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_.
+pub fn parse_ast<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: std::iter::Peekable<I>,
+) -> Result<AST<'a>> {
+    parse_program(ctx, iter)
+}
+
+/// Parses an _AST_ program from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ program.
+pub fn parse_program<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    mut iter: std::iter::Peekable<I>,
+) -> Result<AST<'a>> {
+    let f = parse_function(ctx, &mut iter)?;
+
+    if iter.next().is_some() {
+        return Err(fmt_err!(ctx.program, "expected end of input"));
+    }
+
+    Ok(AST { program: f })
+}
+
+/// Parses an _AST_ function from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ function.
+fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Function<'a>> {
+    let ty = parse_type(ctx, iter)?;
+    let (ident, token) = parse_ident(ctx, iter)?;
+
+    expect_token(ctx, iter, TokenType::LParen)?;
+    expect_token(ctx, iter, TokenType::Keyword(Reserved::Void))?;
+    expect_token(ctx, iter, TokenType::RParen)?;
+
+    expect_token(ctx, iter, TokenType::LBrace)?;
+
+    let body = parse_statement(ctx, iter)?;
+
+    expect_token(ctx, iter, TokenType::RBrace)?;
+
+    Ok(Function {
+        ty,
+        ident: (ident, token),
+        body,
+    })
+}
+
+/// Parse an _AST_ statement from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ statement.
+fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Statement> {
+    if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        match token.ty {
+            TokenType::Keyword(Reserved::Return) => {
+                // Consume the "return" token.
+                let _ = iter.next();
+
+                let expr = parse_expression(ctx, iter)?;
+                expect_token(ctx, iter, TokenType::Semicolon)?;
+
+                Ok(Statement::Return(expr))
+            }
+            _ => todo!(),
+        }
+    } else {
+        Err(fmt_err!(
+            ctx.program,
+            "expected '<statement>' at end of input"
+        ))
+    }
+}
+
+/// Parse an _AST_ expression from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ expression.
+fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Expression> {
+    parse_factor(ctx, iter)
+}
+
+/// Parse an _AST_ expression or sub-expression (factor) from a `Token`
+/// iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid factor.
+fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Expression> {
+    if let Some(token) = iter.next() {
+        let token = token?;
+
+        match token.ty {
+            TokenType::Constant(v) => Ok(Expression::Constant(v)),
+            t => {
+                let tok_str = format!("{t:?}");
+                let line_content = ctx.from_src(token.loc.line_span);
+
+                let err_msg = if t == TokenType::RParen {
+                    format!("expected expression before '{tok_str}' token")
+                } else {
+                    format!("unexpected token '{tok_str}' in expression")
+                };
+
+                Err(fmt_token_err!(
+                    token.loc.file_path.display(),
+                    token.loc.line,
+                    token.loc.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "{err_msg}"
+                ))
+            }
+        }
+    } else {
+        Err(fmt_err!(ctx.program, "expected '<factor>' at end of input"))
+    }
+}
+
+/// Parse an _AST_ identifier from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid identifier.
+fn parse_ident<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<(String, Token<'a>)> {
+    if let Some(token) = iter.next() {
+        let token = token?;
+
+        match token.ty {
+            TokenType::Ident(s) => Ok((s.to_string(), token)),
+            t => {
+                let tok_str = format!("{t:?}");
+                let line_content = ctx.from_src(token.loc.line_span);
+
+                Err(fmt_token_err!(
+                    token.loc.file_path.display(),
+                    token.loc.line,
+                    token.loc.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "expected identifier"
+                ))
+            }
+        }
+    } else {
+        Err(fmt_err!(ctx.program, "expected '<ident>' at end of input"))
+    }
+}
+
+/// Parses an _AST_ type from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid type.
+fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Type> {
+    if let Some(token) = iter.next().transpose()? {
+        let ty = match Type::try_from(token) {
+            Ok(ty) => ty,
+            Err(t) => {
+                let tok_str = format!("{t:?}");
+                let line_content = ctx.from_src(token.loc.line_span);
+
+                return Err(fmt_token_err!(
+                    token.loc.file_path.display(),
+                    token.loc.line,
+                    token.loc.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "unknown type name '{tok_str}'"
+                ));
+            }
+        };
+
+        Ok(ty)
+    } else {
+        Err(fmt_err!(ctx.program, "expected '<type>' at end of input"))
+    }
+}
+
+/// Advance the `Token` iterator if it matches the expected token type.
+///
+/// # Errors
+///
+/// Returns an error if the next token is invalid or does not match the
+/// expected type.
+fn expect_token<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+    expected: TokenType<'_>,
+) -> Result<()> {
+    if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        if token.ty == expected {
+            // Consume the expected token.
+            let _ = iter.next();
+
+            return Ok(());
+        } else {
+            let tok_str = format!("{token:?}");
+            let line_content = ctx.from_src(token.loc.line_span);
+
+            return Err(fmt_token_err!(
+                token.loc.file_path.display(),
+                token.loc.line,
+                token.loc.col,
+                tok_str,
+                tok_str.len() - 1,
+                line_content,
+                "expected '{expected:?}', but found '{tok_str}'"
+            ));
+        }
+    }
+
+    Err(fmt_err!(
+        ctx.program,
+        "expected '{:?}' at end of input",
+        expected
+    ))
+}

@@ -93,7 +93,14 @@ fn main() {
                 process::exit(1);
             }
         }
-        "ast" => todo!(),
+        "ast" => {
+            let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+                eprintln!("{err}");
+                process::exit(1);
+            });
+
+            print!("{ast}");
+        }
         _ => todo!(),
     }
 }

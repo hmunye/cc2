@@ -4,6 +4,8 @@
 //! valid, abstract syntax tree (_AST_).
 
 pub mod lexer;
+pub mod parser;
 pub mod types;
 
 pub use lexer::Lexer;
+pub use parser::ast::{self, parse_ast};
