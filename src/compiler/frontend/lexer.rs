@@ -1,0 +1,451 @@
+//! Lexical Analysis
+//!
+//! Compiler pass that tokenizes a _C_ translation unit.
+
+use std::ffi::c_int;
+use std::fmt;
+use std::path::Path;
+use std::range::Range;
+
+use crate::compiler::frontend::types::ConstantValue;
+use crate::{Context, Result, fmt_token_err};
+
+/// Reserved keywords defined by the _C17_ standard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reserved {
+    Int,
+    Void,
+    Return,
+}
+
+impl Reserved {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Reserved::Int => "int",
+            Reserved::Void => "void",
+            Reserved::Return => "return",
+        }
+    }
+
+    fn contains(s: &str) -> Option<Self> {
+        match s {
+            "int" => Some(Reserved::Int),
+            "void" => Some(Reserved::Void),
+            "return" => Some(Reserved::Return),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Reserved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "keyword({:?})", self.as_str())
+    }
+}
+
+impl fmt::Debug for Reserved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Lexical token that can be emitted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TokenType<'a> {
+    /// Reserved keyword defined by the _C17_ standard.
+    Keyword(Reserved),
+    /// User-defined identifier.
+    Ident(&'a str),
+    /// Constant value.
+    Constant(ConstantValue),
+    /// Opening parenthesis (`(`).
+    LParen,
+    /// Closing parenthesis (`)`).
+    RParen,
+    /// Opening brace (`{`).
+    LBrace,
+    /// Closing brace (`}`).
+    RBrace,
+    /// Statement terminator (`;`).
+    Semicolon,
+}
+
+impl fmt::Display for TokenType<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TokenType::Keyword(kw) => fmt::Display::fmt(kw, f),
+            TokenType::Ident(i) => write!(f, "ident({i:?})"),
+            TokenType::Constant(v) => write!(f, "constant(\"{v}\")"),
+            TokenType::LParen => write!(f, "'('"),
+            TokenType::RParen => write!(f, "')'"),
+            TokenType::LBrace => write!(f, "'{{'"),
+            TokenType::RBrace => write!(f, "'}}'"),
+            TokenType::Semicolon => write!(f, "';'"),
+        }
+    }
+}
+
+impl fmt::Debug for TokenType<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TokenType::Keyword(kw) => fmt::Debug::fmt(kw, f),
+            TokenType::Ident(i) => write!(f, "{i}"),
+            TokenType::Constant(v) => fmt::Debug::fmt(v, f),
+            TokenType::LParen => write!(f, "("),
+            TokenType::RParen => write!(f, ")"),
+            TokenType::LBrace => write!(f, "{{"),
+            TokenType::RBrace => write!(f, "}}"),
+            TokenType::Semicolon => write!(f, ";"),
+        }
+    }
+}
+
+/// Source location of an emitted token.
+#[derive(Debug, Clone, Copy)]
+pub struct Location {
+    pub file_path: &'static Path,
+    /// Byte range within the source line occupied by this token.
+    #[allow(unused)]
+    pub line_span: Range<usize>,
+    pub line: usize,
+    pub col: usize,
+}
+
+impl fmt::Display for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:{}", self.file_path.display(), self.line, self.col)
+    }
+}
+
+/// Lexical token with its source location and type.
+#[derive(Clone, Copy)]
+pub struct Token<'a> {
+    pub loc: Location,
+    pub ty: TokenType<'a>,
+}
+
+impl fmt::Display for Token<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}\t\t{}", self.loc, self.ty)
+    }
+}
+
+impl fmt::Debug for Token<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.ty)
+    }
+}
+
+/// Lazily emits lexical tokens from a _C_ translation unit.
+#[derive(Debug)]
+pub struct Lexer<'a> {
+    ctx: &'a Context<'a>,
+    cur: usize,
+    /// Byte index of the next newline character (`\n`) of the current line.
+    line_end: usize,
+    /// Byte index immediately following the most recent newline character
+    /// (`\n`).
+    bol: usize,
+    line: usize,
+}
+
+impl<'a> Lexer<'a> {
+    /// Creates a new `Lexer`.
+    ///
+    /// Does **not** support universal character names (only _ASCII_
+    /// characters).
+    #[must_use]
+    pub const fn new(ctx: &'a Context<'_>) -> Self {
+        Self {
+            ctx,
+            cur: 0,
+            line_end: 0,
+            bol: 0,
+            line: 1,
+        }
+    }
+
+    /// Consumes an identifier or keyword (starting with an _ASCII_ letter or
+    /// `_`), returning the corresponding token.
+    fn consume_ident(&mut self) -> Token<'a> {
+        let col = self.col();
+        let token_start = self.cur;
+
+        while self.has_next() && (self.first().is_ascii_alphanumeric() || self.first() == b'_') {
+            self.cur += 1;
+        }
+
+        let token = self.ctx.from_src(Range::from(token_start..self.cur));
+
+        Reserved::contains(token).map_or_else(
+            || Token {
+                ty: TokenType::Ident(token),
+                loc: self.token_location(col),
+            },
+            |kw| Token {
+                ty: TokenType::Keyword(kw),
+                loc: self.token_location(col),
+            },
+        )
+    }
+
+    /// Consumes a constant, returning the corresponding token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the constant has an invalid suffix or cannot be
+    /// parsed.
+    fn consume_constant(&mut self) -> Result<Token<'a>> {
+        let col = self.col();
+        let token_start = self.cur;
+
+        while self.has_next() && self.first().is_ascii_digit() {
+            self.cur += 1;
+        }
+
+        if self.first().is_ascii_alphabetic() || self.first() == b'\'' {
+            let const_len = self.cur - token_start;
+            let const_end = self.cur;
+
+            while self.has_next() && (self.first().is_ascii_alphabetic() || self.first() == b'_') {
+                self.cur += 1;
+            }
+
+            let suffix = self.ctx.from_src(Range::from(const_end..self.cur));
+            let line_content = self.ctx.from_src(Range::from(self.bol..self.line_end));
+
+            return Err(fmt_token_err!(
+                self.ctx.in_path.display(),
+                self.line,
+                col + const_len,
+                suffix,
+                suffix.len() - 1,
+                line_content,
+                "invalid suffix '{suffix}' on integer constant"
+            ));
+        }
+
+        let token = self.ctx.from_src(Range::from(token_start..self.cur));
+
+        let val = match token.parse::<c_int>() {
+            Ok(i) => ConstantValue::Int(i),
+            Err(_) => {
+                if token.is_empty() {
+                    return Err(fmt_token_err!(
+                        self.ctx.in_path.display(),
+                        self.line,
+                        col,
+                        token,
+                        token.len(),
+                        self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                        "expected integer constant"
+                    ));
+                } else {
+                    return Err(fmt_token_err!(
+                        self.ctx.in_path.display(),
+                        self.line,
+                        col,
+                        token,
+                        token.len() - 1,
+                        self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                        "integer constant is too large for `int` (32-bit signed)"
+                    ));
+                }
+            }
+        };
+
+        Ok(Token {
+            ty: TokenType::Constant(val),
+            loc: self.token_location(col),
+        })
+    }
+
+    /// Consumes a preprocessor line directive of the following form:
+    ///
+    /// ```text
+    ///     # <decimal-line> SP* [ "<filename>" ] SP* [ <decimal-flag>... ]
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the line number cannot be parsed.
+    fn consume_line_directive(&mut self) -> Result<()> {
+        self.cur += 1;
+        self.consume_whitespace();
+
+        let line_token = self.consume_constant()?;
+        let TokenType::Constant(line) = line_token.ty else {
+            panic!("decimal-line should be an integer constant");
+        };
+
+        let line = line.as_i64();
+        debug_assert!(line >= 0);
+
+        // Preprocessor prologue directive; skip the entire line.
+        if line == 0 {
+            while self.has_next() && self.first() != b'\n' {
+                self.cur += 1;
+            }
+
+            self.consume_newline();
+
+            return Ok(());
+        }
+
+        // Accounts for the `\n` that is consumed later.
+        self.line = (line - 1) as usize;
+
+        // NOTE: Currently don't parse [ "<filename>" ].
+        //
+        // NOTE: Currently don't parse [ <decimal-flag>... ].
+
+        while self.has_next() && self.first() != b'\n' {
+            self.cur += 1;
+        }
+
+        self.consume_newline();
+
+        Ok(())
+    }
+
+    /// Consumes consecutive _ASCII_ whitespace characters, excluding `\n`.
+    const fn consume_whitespace(&mut self) {
+        while self.has_next() && matches!(self.first(), b'\t' | b'\x0C' | b'\r' | b' ') {
+            self.cur += 1;
+        }
+    }
+
+    /// Consumes a newline (`\n`) and advances to the start of the next line.
+    const fn consume_newline(&mut self) {
+        self.cur += 1;
+        self.bol = self.cur;
+        self.line += 1;
+
+        let mut i = self.cur;
+        while i < self.ctx.src.len() && self.ctx.src[i] != b'\n' {
+            i += 1;
+        }
+
+        self.line_end = i;
+    }
+
+    /// Returns the source location of a token beginning at the given column.
+    fn token_location(&self, col: usize) -> Location {
+        Location {
+            file_path: self.ctx.in_path,
+            line: self.line,
+            col,
+            line_span: Range::from(self.bol..self.line_end),
+        }
+    }
+
+    /// Returns the byte at the current cursor position without advancing it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the cursor is out of bounds.
+    const fn first(&self) -> u8 {
+        self.ctx.src[self.cur]
+    }
+
+    /// Returns `true` if the cursor is within the source bounds.
+    const fn has_next(&self) -> bool {
+        self.cur < self.ctx.src.len()
+    }
+
+    /// Returns the current column number (1-based).
+    const fn col(&self) -> usize {
+        self.cur - self.bol + 1
+    }
+}
+
+impl<'a> Iterator for Lexer<'a> {
+    type Item = Result<Token<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.has_next() {
+            // Determine the end of the first source line (special case because
+            // no `\n` has been consumed yet).
+            if self.line_end == 0 {
+                let mut i = 0;
+                while i < self.ctx.src.len() && self.ctx.src[i] != b'\n' {
+                    i += 1;
+                }
+
+                self.line_end = i;
+            }
+
+            let col = self.col();
+
+            match self.first() {
+                b'\n' => self.consume_newline(),
+                b'\t' | b'\x0C' | b'\r' | b' ' => self.consume_whitespace(),
+                b'0'..=b'9' => return Some(self.consume_constant()),
+                b'a'..=b'z' | b'A'..=b'Z' | b'_' => return Some(Ok(self.consume_ident())),
+                b'#' => {
+                    if let Err(err) = self.consume_line_directive() {
+                        return Some(Err(err));
+                    }
+                }
+                b'(' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::LParen,
+                        loc: self.token_location(col),
+                    }));
+                }
+                b')' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::RParen,
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'{' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::LBrace,
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'}' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::RBrace,
+                        loc: self.token_location(col),
+                    }));
+                }
+                b';' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Semicolon,
+                        loc: self.token_location(col),
+                    }));
+                }
+                b => {
+                    self.cur += 1;
+
+                    let byte = format!("{}", b as char);
+                    let line_content = self.ctx.from_src(Range::from(self.bol..self.line_end));
+
+                    return Some(Err(fmt_token_err!(
+                        self.ctx.in_path.display(),
+                        self.line,
+                        col,
+                        byte,
+                        0,
+                        line_content,
+                        "stray '{byte}' in program"
+                    )));
+                }
+            }
+        }
+
+        None
+    }
+}
