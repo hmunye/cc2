@@ -14,8 +14,8 @@ keywords = []
 
 [lints.rust]
 unsafe_code = "forbid"
-rust_2018_idioms = "warn"
 missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
 
 [lints.clippy]
 unwrap_used = "deny"
