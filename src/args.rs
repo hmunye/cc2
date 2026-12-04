@@ -62,7 +62,7 @@ impl Args {
                 {
                     match flag.names {
                         ["-s", "--stage"] => match env_args.peek().map(|s| &**s) {
-                            Some("lex" | "ast" | "asm") => {
+                            Some("lex" | "ast" | "mir" | "asm") => {
                                 args.stage = env_args
                                     .next()
                                     .expect("peeked argument and should be present");
@@ -151,7 +151,7 @@ struct Flag {
 const PROGRAM_FLAGS: &[Flag] = &[
     Flag {
         names: ["-s", "--stage"],
-        description: "          stop after the specified compilation phase and display its output: 'lex', 'ast', or 'asm'.",
+        description: "          stop after the specified compilation phase and display its output: 'lex', 'ast', 'mir', or 'asm'.",
         run: None,
     },
     Flag {

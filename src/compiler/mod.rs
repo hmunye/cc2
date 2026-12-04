@@ -4,3 +4,4 @@
 //! assembly.
 
 pub mod frontend;
+pub mod targets;

@@ -1,7 +1,3 @@
-//! _C_ Types
-//!
-//! Types that correspond to _C_ type definitions (_C17_).
-
 use std::ffi::c_int;
 use std::fmt;
 

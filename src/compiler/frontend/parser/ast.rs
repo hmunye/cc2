@@ -123,7 +123,7 @@ pub fn parse_ast<'a, I: Iterator<Item = Result<Token<'a>>>>(
 ///
 /// Returns an error if a token is invalid or the token sequence does not form
 /// a valid _AST_ program.
-pub fn parse_program<'a, I: Iterator<Item = Result<Token<'a>>>>(
+fn parse_program<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     mut iter: std::iter::Peekable<I>,
 ) -> Result<AST<'a>> {
@@ -166,7 +166,7 @@ fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
     })
 }
 
-/// Parse an _AST_ statement from a `Token` iterator.
+/// Parses an _AST_ statement from a `Token` iterator.
 ///
 /// # Errors
 ///
@@ -197,7 +197,7 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
     }
 }
 
-/// Parse an _AST_ expression from a `Token` iterator.
+/// Parses an _AST_ expression from a `Token` iterator.
 ///
 /// # Errors
 ///
@@ -210,13 +210,13 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
     parse_factor(ctx, iter)
 }
 
-/// Parse an _AST_ expression or sub-expression (factor) from a `Token`
+/// Parses an _AST_ expression or sub-expression (factor) from a `Token`
 /// iterator.
 ///
 /// # Errors
 ///
 /// Returns an error if a token is invalid or the token sequence does not form
-/// a valid factor.
+/// a valid _AST_ expression or sub-expression.
 fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
@@ -252,7 +252,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
     }
 }
 
-/// Parse an _AST_ identifier from a `Token` iterator.
+/// Parses an identifier from a `Token` iterator.
 ///
 /// # Errors
 ///
@@ -292,7 +292,7 @@ fn parse_ident<'a, I: Iterator<Item = Result<Token<'a>>>>(
 /// # Errors
 ///
 /// Returns an error if a token is invalid or the token sequence does not form
-/// a valid type.
+/// a valid _AST_ type.
 fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,

@@ -101,6 +101,16 @@ fn main() {
 
             print!("{ast}");
         }
+        "mir" => {
+            let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+                eprintln!("{err}");
+                process::exit(1);
+            });
+
+            let mir = compiler::targets::x86_64::generate_mir(&ast);
+
+            print!("{mir}");
+        }
         _ => todo!(),
     }
 }
