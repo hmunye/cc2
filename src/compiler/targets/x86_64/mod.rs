@@ -4,6 +4,7 @@
 //! x86-64 machine intermediate representation (_MIR_) and emitting x86-64
 //! textual assembly.
 
+pub mod asm;
 pub mod mir;
 
-pub use mir::generate_mir;
+pub use mir::{Function, Instruction, MIR, Operand, Reg, generate_mir};

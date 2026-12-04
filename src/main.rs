@@ -4,7 +4,7 @@ mod args;
 mod compiler;
 mod diag;
 
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::range::Range;
 use std::{env, fs, process, str};
@@ -51,7 +51,6 @@ fn main() {
                 "failed to open file '{}': {err}",
                 args.in_path.display()
             );
-
             process::exit(1);
         })
     };
@@ -111,7 +110,35 @@ fn main() {
 
             print!("{mir}");
         }
-        _ => todo!(),
+        stage => {
+            let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+                eprintln!("{err}");
+                process::exit(1);
+            });
+
+            let mir = compiler::targets::x86_64::generate_mir(&ast);
+
+            let writer: Box<dyn Write> = if stage == "asm" {
+                Box::new(io::stdout().lock())
+            } else {
+                let f = fs::File::create(&args.out_path).unwrap_or_else(|err| {
+                    report_err!(
+                        &ctx.program,
+                        "failed to create output file '{}': {err}",
+                        ctx.in_path.display()
+                    );
+                    process::exit(1);
+                });
+
+                Box::new(f)
+            };
+
+            compiler::targets::x86_64::asm::gas_x86_64_linux::emit_assembly(&ctx, &mir, writer)
+                .unwrap_or_else(|err| {
+                    report_err!(args.program, "failed to emit assembly: {err}");
+                    process::exit(1);
+                });
+        }
     }
 }
 
