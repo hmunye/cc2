@@ -19,10 +19,7 @@ pub struct AST<'a> {
 impl fmt::Display for AST<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Program")?;
-
-        self.program.fmt_with_indent(f, 2)?;
-
-        Ok(())
+        self.program.fmt_with_indent(f, 2)
     }
 }
 

@@ -189,7 +189,6 @@ impl<'a> Lexer<'a> {
     ///
     /// Does **not** support universal character names (only _ASCII_
     /// characters).
-    #[must_use]
     pub const fn new(ctx: &'a Context<'_>) -> Self {
         Self {
             ctx,

@@ -1,21 +1,21 @@
 //! Machine Intermediate Representation (x86-64)
 //!
-//! Compiler pass that lowers an abstract syntax tree (_AST_) into x86-64
+//! Compiler pass that lowers an intermediate representation (_IR_) into x86-64
 //! machine intermediate representation.
 
 use std::ffi::c_int;
 use std::fmt;
 
-use crate::compiler::frontend::ast::{self, AST};
 use crate::compiler::frontend::types;
+use crate::compiler::ir::{self, IR};
 
 /// x86-64 Machine Intermediate Representation (_MIR_).
 #[derive(Debug)]
-pub struct MIR<'a> {
+pub struct MIRx86<'a> {
     pub program: Function<'a>,
 }
 
-impl fmt::Display for MIR<'_> {
+impl fmt::Display for MIRx86<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Program")?;
         writeln!(f, "{:4}{}", "", self.program)
@@ -95,45 +95,48 @@ pub enum Reg {
     AX,
 }
 
-/// Generate x86-64 machine intermediate representation (_MIR_) from an abstract
-/// syntax tree (_AST_).
+/// Generates x86-64 machine intermediate representation (_MIR_) from an
+/// intermediate representation (_IR_).
 #[must_use]
-pub fn generate_mir<'a>(ast: &'a AST<'_>) -> MIR<'a> {
-    MIR {
-        program: generate_mir_function(&ast.program),
+pub fn generate_mir<'a>(ir: &'a IR<'_>) -> MIRx86<'a> {
+    MIRx86 {
+        program: generate_mir_function(&ir.program),
     }
 }
 
-/// Generate a x86-64 _MIR_ function from an _AST_ function.
-fn generate_mir_function<'a>(f: &'a ast::Function<'_>) -> Function<'a> {
+/// Generates a x86-64 _MIR_ function from an _IR_ function.
+fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
     let mut instructions = Vec::new();
 
-    match &f.body {
-        ast::Statement::Return(expr) => {
-            let src = generate_mir_operand(expr);
+    for inst in &f.body {
+        match inst {
+            ir::Instruction::Return(v) => {
+                let src = generate_mir_operand(v);
 
-            instructions.extend([
-                Instruction::Mov {
-                    src,
-                    dst: Operand::Register(Reg::AX),
-                },
-                Instruction::Ret,
-            ]);
+                instructions.extend([
+                    Instruction::Mov {
+                        src,
+                        dst: Operand::Register(Reg::AX),
+                    },
+                    Instruction::Ret,
+                ]);
+            }
+            ir::Instruction::Unary { .. } => todo!(),
         }
     }
 
     Function {
-        label: &f.ident.0,
+        label: f.ident,
         instructions,
     }
 }
 
-/// Generate a x86-64 _MIR_ operand from an _AST_ expression.
-const fn generate_mir_operand(expr: &ast::Expression) -> Operand {
-    match expr {
-        ast::Expression::Constant(v) => match v {
+/// Generates a x86-64 _MIR_ operand from an _IR_ value.
+const fn generate_mir_operand(val: &ir::Value<'_>) -> Operand {
+    match val {
+        ir::Value::Constant(v) => match v {
             types::ConstantValue::Int(i) => Operand::Imm32(*i),
         },
-        ast::Expression::Unary { .. } => todo!(),
+        ir::Value::Var { .. } => todo!(),
     }
 }

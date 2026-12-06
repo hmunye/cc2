@@ -6,7 +6,7 @@
 use std::io::{self, BufWriter, Write};
 
 use crate::Context;
-use crate::compiler::targets::x86_64::{self, MIR};
+use crate::compiler::targets::x86_64::{self, MIRx86};
 
 /// Emits _gas-x86-64-linux_ textual assembly from a x86-64 machine intermediate
 /// representation (_MIR_) to `writer`.
@@ -14,7 +14,11 @@ use crate::compiler::targets::x86_64::{self, MIR};
 /// # Errors
 ///
 /// Returns an error if the textual assembly could not be written to `writer`.
-pub fn emit_assembly(ctx: &Context<'_>, mir: &MIR<'_>, writer: Box<dyn Write>) -> io::Result<()> {
+pub fn emit_assembly(
+    ctx: &Context<'_>,
+    mir: &MIRx86<'_>,
+    writer: Box<dyn Write>,
+) -> io::Result<()> {
     let mut writer = BufWriter::new(writer);
 
     writeln!(

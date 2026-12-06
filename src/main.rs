@@ -100,13 +100,24 @@ fn main() {
 
             print!("{ast}");
         }
+        "ir" => {
+            let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+                eprintln!("{err}");
+                process::exit(1);
+            });
+
+            let ir = compiler::ir::generate_ir(&ast);
+
+            print!("{ir}");
+        }
         "mir" => {
             let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
                 eprintln!("{err}");
                 process::exit(1);
             });
 
-            let mir = compiler::targets::x86_64::generate_mir(&ast);
+            let ir = compiler::ir::generate_ir(&ast);
+            let mir = compiler::targets::x86_64::generate_mir(&ir);
 
             print!("{mir}");
         }
@@ -116,7 +127,8 @@ fn main() {
                 process::exit(1);
             });
 
-            let mir = compiler::targets::x86_64::generate_mir(&ast);
+            let ir = compiler::ir::generate_ir(&ast);
+            let mir = compiler::targets::x86_64::generate_mir(&ir);
 
             let writer: Box<dyn Write> = if stage == "asm" {
                 Box::new(io::stdout().lock())

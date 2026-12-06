@@ -11,14 +11,12 @@ pub enum ConstantValue {
 }
 
 impl ConstantValue {
-    #[must_use]
     pub const fn ty(self) -> Type {
         match self {
             ConstantValue::Int(_) => Type::Int,
         }
     }
 
-    #[must_use]
     pub const fn as_i64(self) -> i64 {
         match self {
             Self::Int(i) => i as i64,
