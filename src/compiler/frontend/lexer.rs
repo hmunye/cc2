@@ -10,7 +10,7 @@ use std::range::Range;
 use crate::compiler::frontend::types::ConstantValue;
 use crate::{Context, Result, fmt_token_err};
 
-/// Reserved keywords defined by the _C17_ standard.
+/// Reserved keyword defined by the _C17_ standard.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reserved {
     Int,
@@ -49,6 +49,37 @@ impl fmt::Debug for Reserved {
     }
 }
 
+/// Operator symbol defined by the _C17_ standard.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OperatorKind {
+    /// `~` - bitwise NOT
+    BitNot,
+    /// `-` - subtraction or negation
+    Minus,
+    /// `--` – decrement
+    Decrement,
+}
+
+impl fmt::Display for OperatorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OperatorKind::BitNot => write!(f, "op('~')"),
+            OperatorKind::Minus => write!(f, "op('-')"),
+            OperatorKind::Decrement => write!(f, "op('--')"),
+        }
+    }
+}
+
+impl fmt::Debug for OperatorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OperatorKind::BitNot => write!(f, "~"),
+            OperatorKind::Minus => write!(f, "-"),
+            OperatorKind::Decrement => write!(f, "--"),
+        }
+    }
+}
+
 /// Lexical token that can be emitted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TokenType<'a> {
@@ -58,6 +89,8 @@ pub enum TokenType<'a> {
     Ident(&'a str),
     /// Constant value.
     Constant(ConstantValue),
+    /// Operator token.
+    Operator(OperatorKind),
     /// Opening parenthesis (`(`).
     LParen,
     /// Closing parenthesis (`)`).
@@ -76,6 +109,7 @@ impl fmt::Display for TokenType<'_> {
             TokenType::Keyword(kw) => fmt::Display::fmt(kw, f),
             TokenType::Ident(i) => write!(f, "ident({i:?})"),
             TokenType::Constant(v) => write!(f, "constant(\"{v}\")"),
+            TokenType::Operator(op) => fmt::Display::fmt(op, f),
             TokenType::LParen => write!(f, "'('"),
             TokenType::RParen => write!(f, "')'"),
             TokenType::LBrace => write!(f, "'{{'"),
@@ -91,6 +125,7 @@ impl fmt::Debug for TokenType<'_> {
             TokenType::Keyword(kw) => fmt::Debug::fmt(kw, f),
             TokenType::Ident(i) => write!(f, "{i}"),
             TokenType::Constant(v) => fmt::Debug::fmt(v, f),
+            TokenType::Operator(op) => fmt::Debug::fmt(op, f),
             TokenType::LParen => write!(f, "("),
             TokenType::RParen => write!(f, ")"),
             TokenType::LBrace => write!(f, "{{"),
@@ -248,7 +283,7 @@ impl<'a> Lexer<'a> {
                         token,
                         token.len() - 1,
                         self.ctx.from_src(Range::from(self.bol..self.line_end)),
-                        "integer constant is too large for `int` (32-bit signed)"
+                        "integer constant is too large for size `int` (32-bit signed)"
                     ));
                 }
             }
@@ -385,6 +420,31 @@ impl<'a> Iterator for Lexer<'a> {
                 b'#' => {
                     if let Err(err) = self.consume_line_directive() {
                         return Some(Err(err));
+                    }
+                }
+                b'~' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Operator(OperatorKind::BitNot),
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'-' => {
+                    self.cur += 1;
+
+                    if self.has_next() && self.first() == b'-' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::Decrement),
+                            loc: self.token_location(col),
+                        }));
+                    } else {
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::Minus),
+                            loc: self.token_location(col),
+                        }));
                     }
                 }
                 b'(' => {

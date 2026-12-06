@@ -61,7 +61,7 @@ fn emit_asm_function(
     // 2. Copy the current stack pointer (`%rsp`) into the base pointer (`%rbp`)
     // to establish the base of the callee's stack frame.
     //
-    // writeln!(writer, "\tpushq\t%rbp\n\tmovq\t%rsp, %rbp")?;
+    writeln!(writer, "\tpushq\t%rbp\n\tmovq\t%rsp, %rbp")?;
 
     for inst in &f.instructions {
         writeln!(writer, "\t{}", emit_asm_instruction(inst))?;
@@ -90,8 +90,7 @@ fn emit_asm_instruction(instruction: &x86_64::Instruction) -> String {
         // 3. Return control to the caller by popping the return address from
         // the stack into `%rip`.
         //
-        // x86_64::Instruction::Ret => "movq\t%rbp, %rsp\n\tpopq\t%rbp\n\tret".into(),
-        x86_64::Instruction::Ret => "ret".into(),
+        x86_64::Instruction::Ret => "movq\t%rbp, %rsp\n\tpopq\t%rbp\n\tret".into(),
     }
 }
 

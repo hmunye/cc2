@@ -31,7 +31,7 @@ impl Context<'_> {
     #[must_use]
     pub fn from_src(&self, r: Range<usize>) -> &str {
         str::from_utf8(&self.src[r]).expect(
-            "source contains only ASCII, so every in-bounds range should be a valid UTF-8 boundary",
+            "source contains ASCII only, so every in-bounds range should be a valid UTF-8 boundary",
         )
     }
 }
