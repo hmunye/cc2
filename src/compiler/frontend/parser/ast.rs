@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
+use crate::compiler::frontend::lexer::{OperatorKind, Reserved, Token, TokenType};
 
 use crate::compiler::frontend::types::ConstantValue;
 use crate::{Context, Result, fmt_err, fmt_token_err};
@@ -69,13 +69,47 @@ impl Statement {
 #[derive(Debug, Clone)]
 pub enum Expression {
     Constant(ConstantValue),
+    Unary {
+        op: UnaryOperator,
+        expr: Box<Expression>,
+        is_prefix: bool,
+    },
 }
 
 impl fmt::Display for Expression {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Expression::Constant(v) => write!(f, "{}({v})", v.ty()),
+            Expression::Unary {
+                op,
+                expr,
+                is_prefix,
+            } => {
+                if *is_prefix {
+                    write!(f, "{op}{expr}")
+                } else {
+                    write!(f, "{expr}{op}")
+                }
+            }
         }
+    }
+}
+
+/// _AST_ unary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOperator {
+    Complement,
+    Negate,
+}
+
+impl fmt::Display for UnaryOperator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let op = match self {
+            UnaryOperator::Complement => "~",
+            UnaryOperator::Negate => "-",
+        };
+
+        write!(f, "{op}")
     }
 }
 
@@ -226,6 +260,27 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
         match token.ty {
             TokenType::Constant(v) => Ok(Expression::Constant(v)),
+            TokenType::Operator(OperatorKind::BitNot | OperatorKind::Minus) => {
+                let unop = ty_to_unop(&token.ty)
+                    .expect("expected prefix unary operator when parsing factor");
+
+                // Recursively parse the operand of the unary operator.
+                let inner = parse_factor(ctx, iter)?;
+
+                Ok(Expression::Unary {
+                    op: unop,
+                    expr: Box::new(inner),
+                    is_prefix: true,
+                })
+            }
+            TokenType::LParen => {
+                // Recursively parse the parenthesized expression.
+                let inner = parse_expression(ctx, iter)?;
+
+                expect_token(ctx, iter, TokenType::RParen)?;
+
+                Ok(inner)
+            }
             t => {
                 let tok_str = format!("{t:?}");
                 let line_content = ctx.from_src(token.loc.line_span);
@@ -360,4 +415,14 @@ fn expect_token<'a, I: Iterator<Item = Result<Token<'a>>>>(
         "expected '{:?}' at end of input",
         expected
     ))
+}
+
+/// Converts a token type to a `UnaryOperator`, or `None` if it is not
+/// applicable.
+const fn ty_to_unop(ty: &TokenType<'_>) -> Option<UnaryOperator> {
+    match ty {
+        TokenType::Operator(OperatorKind::BitNot) => Some(UnaryOperator::Complement),
+        TokenType::Operator(OperatorKind::Minus) => Some(UnaryOperator::Negate),
+        _ => None,
+    }
 }

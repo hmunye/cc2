@@ -134,5 +134,6 @@ const fn generate_mir_operand(expr: &ast::Expression) -> Operand {
         ast::Expression::Constant(v) => match v {
             types::ConstantValue::Int(i) => Operand::Imm32(*i),
         },
+        ast::Expression::Unary { .. } => todo!(),
     }
 }
