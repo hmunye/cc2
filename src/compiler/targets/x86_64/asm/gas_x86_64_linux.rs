@@ -93,6 +93,16 @@ fn emit_asm_instruction(instruction: &x86_64::Instruction<'_>) -> String {
                 BinaryOperator::Add => ("addl", 4, false),
                 BinaryOperator::Sub => ("subl", 4, false),
                 BinaryOperator::Imul => ("imull", 4, false),
+                BinaryOperator::And => ("andl", 4, false),
+                BinaryOperator::Or => ("orl", 4, false),
+                BinaryOperator::Xor => ("xorl", 4, false),
+
+                // Shift instructions use an 8-bit source operand (either an
+                // immediate value or register `%cl`), while the `l` suffix
+                // specifies a 32-bit destination.
+                BinaryOperator::Shl => ("shll", 1, false),
+                BinaryOperator::Shr => ("shrl", 1, false),
+                BinaryOperator::Sar => ("sarl", 1, false),
             };
 
             format!(
@@ -139,6 +149,20 @@ fn emit_asm_operand(op: &x86_64::Operand<'_>, size: u8, use_high_byte: bool) -> 
                 4 => "%eax",
                 8 => "%rax",
                 _ => panic!("invalid register size for AX: '{size}'"),
+            }
+            .to_string(),
+            x86_64::Reg::CX => match size {
+                1 => {
+                    if use_high_byte {
+                        "%ch"
+                    } else {
+                        "%cl"
+                    }
+                }
+                2 => "%cx",
+                4 => "%ecx",
+                8 => "%rcx",
+                _ => panic!("invalid register size for CX: '{size}'"),
             }
             .to_string(),
             x86_64::Reg::DX => match size {

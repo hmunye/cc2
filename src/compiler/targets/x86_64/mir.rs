@@ -141,6 +141,9 @@ pub enum Reg {
     /// `%rax` (64-bit), `%eax` (32-bit), `%ax` (16-bit), `%al` (8-bit low),
     /// `%ah` (8-bit high).
     AX,
+    /// `%rcx` (64-bit), `%ecx` (32-bit), `%cx` (16-bit), `%cl` (8-bit low),
+    /// `%ch` (8-bit high).
+    CX,
     /// `%rdx` (64-bit), `%edx` (32-bit), `%dx` (16-bit), `%dl` (8-bit low),
     /// `%dh` (8-bit high).
     DX,
@@ -165,6 +168,15 @@ pub enum BinaryOperator {
     Add,
     Sub,
     Imul,
+    And,
+    Or,
+    Xor,
+    Shl,
+    /// Right-shift (logical).
+    #[allow(unused)]
+    Shr,
+    /// Right-shift (arithmetic).
+    Sar,
 }
 
 /// Generates x86-64 machine intermediate representation (_MIR_) from an
@@ -392,8 +404,14 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                 i += 1;
             }
             Instruction::Binary { op, rhs, dst }
-                if matches!(op, BinaryOperator::Add | BinaryOperator::Sub)
-                    && rhs.is_memory_operand()
+                if matches!(
+                    op,
+                    BinaryOperator::Add
+                        | BinaryOperator::Sub
+                        | BinaryOperator::And
+                        | BinaryOperator::Or
+                        | BinaryOperator::Xor
+                ) && rhs.is_memory_operand()
                     && dst.is_memory_operand() =>
             {
                 let rhs = *rhs;
@@ -448,6 +466,34 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                 // Ensures the three new instructions are skipped.
                 i += 2;
             }
+            Instruction::Binary { op, rhs, dst }
+                if matches!(
+                    op,
+                    BinaryOperator::Shl | BinaryOperator::Shr | BinaryOperator::Sar
+                ) && !matches!(rhs, Operand::Imm32(_) | Operand::Register(Reg::CX)) =>
+            {
+                let rhs = *rhs;
+                let dst = *dst;
+                let op = *op;
+
+                instructions.splice(
+                    i..=i,
+                    [
+                        Instruction::Mov {
+                            src: rhs,
+                            dst: Operand::Register(Reg::CX),
+                        },
+                        Instruction::Binary {
+                            op,
+                            rhs: Operand::Register(Reg::CX),
+                            dst,
+                        },
+                    ],
+                );
+
+                // Ensures the two new instructions are skipped.
+                i += 1;
+            }
             _ => {}
         }
 
@@ -462,6 +508,12 @@ const fn ast_to_mir_binop(op: ast::BinaryOperator) -> Option<BinaryOperator> {
         ast::BinaryOperator::Add => Some(BinaryOperator::Add),
         ast::BinaryOperator::Subtract => Some(BinaryOperator::Sub),
         ast::BinaryOperator::Multiply => Some(BinaryOperator::Imul),
+        ast::BinaryOperator::BitAnd => Some(BinaryOperator::And),
+        ast::BinaryOperator::BitOr => Some(BinaryOperator::Or),
+        ast::BinaryOperator::BitXor => Some(BinaryOperator::Xor),
+        ast::BinaryOperator::ShiftLeft => Some(BinaryOperator::Shl),
+        // NOTE: Currently assumes all right shifts are arithmetic.
+        ast::BinaryOperator::ShiftRight => Some(BinaryOperator::Sar),
         _ => None,
     }
 }
