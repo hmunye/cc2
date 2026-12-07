@@ -6,7 +6,7 @@
 use std::io::{self, BufWriter, Write};
 
 use crate::Context;
-use crate::compiler::targets::x86_64::{self, MIRx86};
+use crate::compiler::targets::x86_64::{self, MIRx86, UnaryOperator};
 
 /// Emits _gas-x86-64-linux_ textual assembly from a x86-64 machine intermediate
 /// representation (_MIR_) to `writer`.
@@ -75,15 +75,20 @@ fn emit_asm_function(
 }
 
 /// Returns the textual assembly representation of a x86-64 _MIR_ instruction.
-fn emit_asm_instruction(instruction: &x86_64::Instruction) -> String {
+fn emit_asm_instruction(instruction: &x86_64::Instruction<'_>) -> String {
     match instruction {
         x86_64::Instruction::Mov { src, dst } => {
             format!(
                 "movl\t{}, {}",
-                emit_asm_operand(*src, 4, false),
-                emit_asm_operand(*dst, 4, false)
+                emit_asm_operand(src, 4, false),
+                emit_asm_operand(dst, 4, false)
             )
         }
+        x86_64::Instruction::Unary { op, dst } => match op {
+            UnaryOperator::Not => format!("notl\t{}", emit_asm_operand(dst, 4, false)),
+            UnaryOperator::Neg => format!("negl\t{}", emit_asm_operand(dst, 4, false)),
+        },
+        x86_64::Instruction::StackAllocate(v) => format!("subq\t${v}, %rsp"),
         // Emit the function epilogue:
         //
         // 1. Restore `%rsp` from `%rbp`, dismantling the current stack frame.
@@ -102,7 +107,7 @@ fn emit_asm_instruction(instruction: &x86_64::Instruction) -> String {
 ///
 /// `size` determines register width in bytes. `use_high_byte` selects the
 /// high-byte register variant when applicable.
-fn emit_asm_operand(op: x86_64::Operand, size: u8, use_high_byte: bool) -> String {
+fn emit_asm_operand(op: &x86_64::Operand<'_>, size: u8, use_high_byte: bool) -> String {
     match op {
         x86_64::Operand::Imm32(i) => format!("${i}"),
         x86_64::Operand::Register(r) => match r {
@@ -120,6 +125,18 @@ fn emit_asm_operand(op: x86_64::Operand, size: u8, use_high_byte: bool) -> Strin
                 _ => panic!("invalid register size for AX: '{size}'"),
             }
             .to_string(),
+            x86_64::Reg::R10 => match size {
+                1 => "%r10b",
+                2 => "%r10w",
+                4 => "%r10d",
+                8 => "%r10",
+                _ => panic!("invalid register size for R10: '{size}'"),
+            }
+            .to_string(),
         },
+        x86_64::Operand::Stack(i) => format!("{i}(%rbp)"),
+        x86_64::Operand::Symbol { .. } => {
+            panic!("pseudoregisters should not be emitted to textual assembly")
+        }
     }
 }

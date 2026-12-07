@@ -3,10 +3,13 @@
 //! Compiler pass that lowers an intermediate representation (_IR_) into x86-64
 //! machine intermediate representation.
 
+use std::borrow::Borrow;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ffi::c_int;
 use std::fmt;
 
-use crate::compiler::frontend::types;
+use crate::compiler::frontend::{ast, types};
 use crate::compiler::ir::{self, IR};
 
 /// x86-64 Machine Intermediate Representation (_MIR_).
@@ -26,7 +29,7 @@ impl fmt::Display for MIRx86<'_> {
 #[derive(Debug)]
 pub struct Function<'a> {
     pub label: &'a str,
-    pub instructions: Vec<Instruction>,
+    pub instructions: Vec<Instruction<'a>>,
 }
 
 impl fmt::Display for Function<'_> {
@@ -43,12 +46,14 @@ impl fmt::Display for Function<'_> {
 
 /// x86-64 _MIR_ instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Instruction {
-    Mov { src: Operand, dst: Operand },
+pub enum Instruction<'a> {
+    Mov { src: Operand<'a>, dst: Operand<'a> },
+    Unary { op: UnaryOperator, dst: Operand<'a> },
+    StackAllocate(isize),
     Ret,
 }
 
-impl fmt::Display for Instruction {
+impl fmt::Display for Instruction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Instruction::Mov { src, dst } => {
@@ -66,6 +71,8 @@ impl fmt::Display for Instruction {
                     width = width
                 )
             }
+            Instruction::Unary { op, dst } => write!(f, "{:<15}{dst}", format!("{op:?}")),
+            Instruction::StackAllocate(i) => write!(f, "{:<15}{i}", "StackAllocate"),
             Instruction::Ret => write!(f, "Ret"),
         }
     }
@@ -73,16 +80,27 @@ impl fmt::Display for Instruction {
 
 /// x86-64 _MIR_ operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Operand {
+pub enum Operand<'a> {
     Imm32(c_int),
     Register(Reg),
+    Symbol { ident: &'a str },
+    Stack(isize),
 }
 
-impl fmt::Display for Operand {
+impl Operand<'_> {
+    /// Returns `true` if the operand refers to a memory location.
+    pub const fn is_memory_operand(&self) -> bool {
+        matches!(self, Operand::Stack(_))
+    }
+}
+
+impl fmt::Display for Operand<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Operand::Imm32(i) => write!(f, "{i}"),
             Operand::Register(r) => write!(f, "%{r:?}"),
+            Operand::Symbol { ident } => write!(f, "{ident:?}"),
+            Operand::Stack(i) => write!(f, "stack({i})"),
         }
     }
 }
@@ -93,15 +111,37 @@ pub enum Reg {
     /// `%rax` (64-bit), `%eax` (32-bit), `%ax` (16-bit), `%al` (8-bit low),
     /// `%ah` (8-bit high).
     AX,
+    /// `%r10` (64-bit), `%r10d` (32-bit), `%r10w` (16-bit), `%r10b`
+    /// (8-bit low).
+    R10,
+}
+
+/// x86-64 _MIR_ unary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOperator {
+    Neg,
+    Not,
 }
 
 /// Generates x86-64 machine intermediate representation (_MIR_) from an
 /// intermediate representation (_IR_).
 #[must_use]
 pub fn generate_mir<'a>(ir: &'a IR<'_>) -> MIRx86<'a> {
-    MIRx86 {
+    let mut mir = MIRx86 {
         program: generate_mir_function(&ir.program),
+    };
+
+    let instructions = &mut mir.program.instructions;
+    let stack_size = resolve_symbols(instructions);
+
+    legalize_instructions(instructions);
+
+    if stack_size > 0 {
+        // NOTE: O(n) time complexity.
+        instructions.insert(0, Instruction::StackAllocate(stack_size));
     }
+
+    mir
 }
 
 /// Generates a x86-64 _MIR_ function from an _IR_ function.
@@ -121,7 +161,22 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                     Instruction::Ret,
                 ]);
             }
-            ir::Instruction::Unary { .. } => todo!(),
+            ir::Instruction::Unary { op, src, dst } => {
+                let dst = generate_mir_operand(dst);
+
+                let op = match op {
+                    ast::UnaryOperator::Negate => UnaryOperator::Neg,
+                    ast::UnaryOperator::Complement => UnaryOperator::Not,
+                };
+
+                instructions.extend([
+                    Instruction::Mov {
+                        src: generate_mir_operand(src),
+                        dst,
+                    },
+                    Instruction::Unary { op, dst },
+                ]);
+            }
         }
     }
 
@@ -132,11 +187,94 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
 }
 
 /// Generates a x86-64 _MIR_ operand from an _IR_ value.
-const fn generate_mir_operand(val: &ir::Value<'_>) -> Operand {
+fn generate_mir_operand<'a>(val: &'a ir::Value<'_>) -> Operand<'a> {
     match val {
         ir::Value::Constant(v) => match v {
             types::ConstantValue::Int(i) => Operand::Imm32(*i),
         },
-        ir::Value::Var { .. } => todo!(),
+        ir::Value::Var { ident } => Operand::Symbol {
+            ident: ident.borrow(),
+        },
+    }
+}
+
+/// Resolves symbolic operands in x86-64 _MIR_ instructions with their
+/// corresponding locations in the virtual address space, returning the total
+/// stack space allocated.
+fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>) -> isize {
+    let mut offsets: HashMap<&str, isize> = HashMap::default();
+    let mut stack_size = 0;
+
+    let mut resolve_symbol = |ident| {
+        let offset = match offsets.entry(ident) {
+            Entry::Occupied(entry) => *entry.get(),
+            Entry::Vacant(entry) => {
+                // NOTE: Currently assuming 4-byte offsets.
+                stack_size += 4;
+                entry.insert(-stack_size);
+                -stack_size
+            }
+        };
+
+        Operand::Stack(offset)
+    };
+
+    for inst in instructions {
+        match inst {
+            Instruction::Mov { src, dst } => {
+                if let Operand::Symbol { ident } = src {
+                    *src = resolve_symbol(ident);
+                }
+
+                if let Operand::Symbol { ident } = dst {
+                    *dst = resolve_symbol(ident);
+                }
+            }
+            Instruction::Unary { dst, .. } => {
+                if let Operand::Symbol { ident } = dst {
+                    *dst = resolve_symbol(ident);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    stack_size
+}
+
+/// Rewrites x86-64 _MIR_ instructions with invalid operands into valid x86-64
+/// instruction forms.
+fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
+    let mut i = 0;
+
+    while i < instructions.len() {
+        let inst = &mut instructions[i];
+
+        match inst {
+            Instruction::Mov { src, dst } if src.is_memory_operand() && dst.is_memory_operand() => {
+                let src = *src;
+                let dst = *dst;
+
+                instructions.splice(
+                    i..=i,
+                    [
+                        Instruction::Mov {
+                            src,
+                            dst: Operand::Register(Reg::R10),
+                        },
+                        Instruction::Mov {
+                            src: Operand::Register(Reg::R10),
+                            dst,
+                        },
+                    ],
+                );
+
+                // Ensures the two new instructions are skipped.
+                i += 1;
+            }
+            _ => {}
+        }
+
+        i += 1;
     }
 }

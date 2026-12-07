@@ -7,4 +7,4 @@
 pub mod asm;
 pub mod mir;
 
-pub use mir::{Function, Instruction, MIRx86, Operand, Reg, generate_mir};
+pub use mir::{Function, Instruction, MIRx86, Operand, Reg, UnaryOperator, generate_mir};
