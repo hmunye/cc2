@@ -68,6 +68,16 @@ pub enum OperatorKind {
     Division,
     /// `%` – remainder
     Remainder,
+    /// `&` – bitwise AND or address‑of
+    Ampersand,
+    /// `|` – bitwise OR
+    BitOr,
+    /// `^` – bitwise XOR
+    BitXor,
+    /// `<<` – bitwise left shift
+    ShiftLeft,
+    /// `>>` – bitwise right shift
+    ShiftRight,
 }
 
 impl fmt::Display for OperatorKind {
@@ -81,6 +91,11 @@ impl fmt::Display for OperatorKind {
             OperatorKind::Asterisk => write!(f, "op('*')"),
             OperatorKind::Division => write!(f, "op('/')"),
             OperatorKind::Remainder => write!(f, "op('%')"),
+            OperatorKind::Ampersand => write!(f, "op('&')"),
+            OperatorKind::BitOr => write!(f, "op('|')"),
+            OperatorKind::BitXor => write!(f, "op('^')"),
+            OperatorKind::ShiftLeft => write!(f, "op('<<')"),
+            OperatorKind::ShiftRight => write!(f, "op('>>')"),
         }
     }
 }
@@ -96,6 +111,11 @@ impl fmt::Debug for OperatorKind {
             OperatorKind::Asterisk => write!(f, "*"),
             OperatorKind::Division => write!(f, "/"),
             OperatorKind::Remainder => write!(f, "%"),
+            OperatorKind::Ampersand => write!(f, "&"),
+            OperatorKind::BitOr => write!(f, "|"),
+            OperatorKind::BitXor => write!(f, "^"),
+            OperatorKind::ShiftLeft => write!(f, "<<"),
+            OperatorKind::ShiftRight => write!(f, ">>"),
         }
     }
 }
@@ -506,6 +526,54 @@ impl<'a> Iterator for Lexer<'a> {
                         ty: TokenType::Operator(OperatorKind::Remainder),
                         loc: self.token_location(col),
                     }));
+                }
+                b'&' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Operator(OperatorKind::Ampersand),
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'|' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Operator(OperatorKind::BitOr),
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'^' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Operator(OperatorKind::BitXor),
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'<' => {
+                    self.cur += 1;
+
+                    if self.has_next() && self.first() == b'<' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::ShiftLeft),
+                            loc: self.token_location(col),
+                        }));
+                    }
+                }
+                b'>' => {
+                    self.cur += 1;
+
+                    if self.has_next() && self.first() == b'>' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::ShiftRight),
+                            loc: self.token_location(col),
+                        }));
+                    }
                 }
                 b'(' => {
                     self.cur += 1;
