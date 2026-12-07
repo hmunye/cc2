@@ -126,6 +126,11 @@ pub enum BinaryOperator {
     Multiply,
     Divide,
     Modulo,
+    BitAnd,
+    BitOr,
+    BitXor,
+    ShiftLeft,
+    ShiftRight,
 }
 
 impl BinaryOperator {
@@ -133,6 +138,14 @@ impl BinaryOperator {
     /// tighter binding.
     pub const fn precedence(self) -> u8 {
         match self {
+            // _C17_ 6.5.12 (inclusive-OR-expression)
+            BinaryOperator::BitOr => 7,
+            // _C17_ 6.5.11 (exclusive-OR-expression)
+            BinaryOperator::BitXor => 8,
+            // _C17_ 6.5.10 (AND-expression)
+            BinaryOperator::BitAnd => 9,
+            // _C17_ 6.5.7 (shift-expression)
+            BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight => 12,
             // _C17_ 6.5.6 (additive-expression)
             BinaryOperator::Add | BinaryOperator::Subtract => 13,
             // _C17_ 6.5.5 (multiplicative-expression)
@@ -149,6 +162,11 @@ impl fmt::Display for BinaryOperator {
             BinaryOperator::Multiply => "*",
             BinaryOperator::Divide => "/",
             BinaryOperator::Modulo => "%",
+            BinaryOperator::BitAnd => "&",
+            BinaryOperator::BitOr => "|",
+            BinaryOperator::BitXor => "^",
+            BinaryOperator::ShiftLeft => "<<",
+            BinaryOperator::ShiftRight => ">>",
         };
 
         write!(f, "{op}")
@@ -510,6 +528,11 @@ const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
         TokenType::Operator(OperatorKind::Asterisk) => Some(BinaryOperator::Multiply),
         TokenType::Operator(OperatorKind::Division) => Some(BinaryOperator::Divide),
         TokenType::Operator(OperatorKind::Remainder) => Some(BinaryOperator::Modulo),
+        TokenType::Operator(OperatorKind::Ampersand) => Some(BinaryOperator::BitAnd),
+        TokenType::Operator(OperatorKind::BitOr) => Some(BinaryOperator::BitOr),
+        TokenType::Operator(OperatorKind::BitXor) => Some(BinaryOperator::BitXor),
+        TokenType::Operator(OperatorKind::ShiftLeft) => Some(BinaryOperator::ShiftLeft),
+        TokenType::Operator(OperatorKind::ShiftRight) => Some(BinaryOperator::ShiftRight),
         _ => None,
     }
 }
