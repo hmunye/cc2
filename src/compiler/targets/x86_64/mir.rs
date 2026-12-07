@@ -177,6 +177,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                     Instruction::Unary { op, dst },
                 ]);
             }
+            ir::Instruction::Binary { .. } => todo!(),
         }
     }
 

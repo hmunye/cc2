@@ -6,10 +6,8 @@
 use std::borrow::Cow;
 use std::{fmt, mem};
 
-use crate::compiler::frontend::{
-    ast::{self, UnaryOperator},
-    types::ConstantValue,
-};
+use crate::compiler::frontend::ast::{self, BinaryOperator, UnaryOperator};
+use crate::compiler::frontend::types::ConstantValue;
 
 /// Intermediate Representation (_IR_).
 #[derive(Debug)]
@@ -54,6 +52,12 @@ pub enum Instruction<'a> {
         src: Value<'a>,
         dst: Value<'a>,
     },
+    Binary {
+        op: BinaryOperator,
+        lhs: Value<'a>,
+        rhs: Value<'a>,
+        dst: Value<'a>,
+    },
 }
 
 impl fmt::Display for Instruction<'_> {
@@ -70,6 +74,23 @@ impl fmt::Display for Instruction<'_> {
                 write!(
                     f,
                     "{:<17}{src_str} {:>width$}  {dst}",
+                    format!("{op:?}"),
+                    "->",
+                    width = width
+                )
+            }
+            Instruction::Binary { op, lhs, rhs, dst } => {
+                let lhs_str = format!("{lhs}");
+                let rhs_str = format!("{rhs}");
+
+                let len = lhs_str.len() + rhs_str.len();
+
+                let max_width: usize = 30;
+                let width = max_width.saturating_sub(len);
+
+                write!(
+                    f,
+                    "{:<17}{lhs_str}, {rhs_str} {:>width$}  {dst}",
                     format!("{op:?}"),
                     "->",
                     width = width
@@ -149,12 +170,12 @@ fn generate_ir_function<'a>(
 
     process_statement(body, builder);
 
-    // _C17_ 5.1.2.2.3 (Program termination)
+    // _C17_ 5.1.2.2.3
     //
     // "For the `main` function only, reaching the closing `}` implicitly
     // returns 0."
     //
-    // _C17_ 6.9.1 (Function definitions)
+    // _C17_ 6.9.1
     //
     // "Unless otherwise specified, if the `}` that terminates a function is
     // reached, and the value of the function call is used by the caller, the
@@ -178,11 +199,11 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression, builder: &mut TACBuilder<'a>
     match expr {
         ast::Expression::Constant(v) => Value::Constant(*v),
         ast::Expression::Unary { op, expr, .. } => {
-            let tmp_ident = builder.new_tmp();
+            let tmp = builder.new_tmp();
             let src = generate_ir_value(expr, builder);
 
             let dst = Value::Var {
-                ident: Cow::Owned(tmp_ident),
+                ident: Cow::Owned(tmp),
             };
 
             builder.instructions.push(Instruction::Unary {
@@ -193,6 +214,28 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression, builder: &mut TACBuilder<'a>
 
             dst
         }
-        ast::Expression::Binary { .. } => todo!(),
+        ast::Expression::Binary { op, lhs, rhs } => {
+            // _C17_ 5.1.2.3
+            //
+            // If A is not sequenced before or after B, then A and B are
+            // unsequenced. Either operand may be evaluated first.
+            let tmp = builder.new_tmp();
+
+            let lhs = generate_ir_value(lhs, builder);
+            let rhs = generate_ir_value(rhs, builder);
+
+            let dst = Value::Var {
+                ident: Cow::Owned(tmp),
+            };
+
+            builder.instructions.push(Instruction::Binary {
+                op: *op,
+                lhs,
+                rhs,
+                dst: dst.clone(),
+            });
+
+            dst
+        }
     }
 }
