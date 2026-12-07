@@ -58,6 +58,16 @@ pub enum OperatorKind {
     Minus,
     /// `--` – decrement
     Decrement,
+    /// `+` - addition or unary identity
+    Plus,
+    /// `++` – increment
+    Increment,
+    /// `*` – multiplication or dereference
+    Asterisk,
+    /// `/` – division
+    Division,
+    /// `%` – remainder
+    Remainder,
 }
 
 impl fmt::Display for OperatorKind {
@@ -66,6 +76,11 @@ impl fmt::Display for OperatorKind {
             OperatorKind::BitNot => write!(f, "op('~')"),
             OperatorKind::Minus => write!(f, "op('-')"),
             OperatorKind::Decrement => write!(f, "op('--')"),
+            OperatorKind::Plus => write!(f, "op('+')"),
+            OperatorKind::Increment => write!(f, "op('++')"),
+            OperatorKind::Asterisk => write!(f, "op('*')"),
+            OperatorKind::Division => write!(f, "op('/')"),
+            OperatorKind::Remainder => write!(f, "op('%')"),
         }
     }
 }
@@ -76,6 +91,11 @@ impl fmt::Debug for OperatorKind {
             OperatorKind::BitNot => write!(f, "~"),
             OperatorKind::Minus => write!(f, "-"),
             OperatorKind::Decrement => write!(f, "--"),
+            OperatorKind::Plus => write!(f, "+"),
+            OperatorKind::Increment => write!(f, "++"),
+            OperatorKind::Asterisk => write!(f, "*"),
+            OperatorKind::Division => write!(f, "/"),
+            OperatorKind::Remainder => write!(f, "%"),
         }
     }
 }
@@ -445,6 +465,47 @@ impl<'a> Iterator for Lexer<'a> {
                             loc: self.token_location(col),
                         }));
                     }
+                }
+                b'+' => {
+                    self.cur += 1;
+
+                    if self.has_next() && self.first() == b'+' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::Increment),
+                            loc: self.token_location(col),
+                        }));
+                    } else {
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::Plus),
+                            loc: self.token_location(col),
+                        }));
+                    }
+                }
+                b'*' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Operator(OperatorKind::Asterisk),
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'/' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Operator(OperatorKind::Division),
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'%' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Operator(OperatorKind::Remainder),
+                        loc: self.token_location(col),
+                    }));
                 }
                 b'(' => {
                     self.cur += 1;
