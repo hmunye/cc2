@@ -47,8 +47,21 @@ impl fmt::Display for Function<'_> {
 /// x86-64 _MIR_ instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction<'a> {
-    Mov { src: Operand<'a>, dst: Operand<'a> },
-    Unary { op: UnaryOperator, dst: Operand<'a> },
+    Mov {
+        src: Operand<'a>,
+        dst: Operand<'a>,
+    },
+    Unary {
+        op: UnaryOperator,
+        dst: Operand<'a>,
+    },
+    Binary {
+        op: BinaryOperator,
+        rhs: Operand<'a>,
+        dst: Operand<'a>,
+    },
+    Idiv(Operand<'a>),
+    Cdq,
     StackAllocate(isize),
     Ret,
 }
@@ -72,6 +85,23 @@ impl fmt::Display for Instruction<'_> {
                 )
             }
             Instruction::Unary { op, dst } => write!(f, "{:<15}{dst}", format!("{op:?}")),
+            Instruction::Binary { op, rhs, dst } => {
+                let rhs_str = format!("{rhs}");
+                let len = rhs_str.len();
+
+                let max_width: usize = 33;
+                let width = max_width.saturating_sub(len);
+
+                write!(
+                    f,
+                    "{:<15}{rhs_str} {:<width$} {dst}",
+                    format!("{op:?}"),
+                    "",
+                    width = width
+                )
+            }
+            Instruction::Idiv(div) => write!(f, "{:<15}{div}", "Idiv"),
+            Instruction::Cdq => write!(f, "Cdq"),
             Instruction::StackAllocate(i) => write!(f, "{:<15}{i}", "StackAllocate"),
             Instruction::Ret => write!(f, "Ret"),
         }
@@ -111,9 +141,15 @@ pub enum Reg {
     /// `%rax` (64-bit), `%eax` (32-bit), `%ax` (16-bit), `%al` (8-bit low),
     /// `%ah` (8-bit high).
     AX,
+    /// `%rdx` (64-bit), `%edx` (32-bit), `%dx` (16-bit), `%dl` (8-bit low),
+    /// `%dh` (8-bit high).
+    DX,
     /// `%r10` (64-bit), `%r10d` (32-bit), `%r10w` (16-bit), `%r10b`
     /// (8-bit low).
     R10,
+    /// `%r11` (64-bit), `%r11d` (32-bit), `%r11w` (16-bit), `%r11b`
+    /// (8-bit low).
+    R11,
 }
 
 /// x86-64 _MIR_ unary operator.
@@ -121,6 +157,14 @@ pub enum Reg {
 pub enum UnaryOperator {
     Neg,
     Not,
+}
+
+/// x86-64 _MIR_ binary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOperator {
+    Add,
+    Sub,
+    Imul,
 }
 
 /// Generates x86-64 machine intermediate representation (_MIR_) from an
@@ -177,7 +221,50 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                     Instruction::Unary { op, dst },
                 ]);
             }
-            ir::Instruction::Binary { .. } => todo!(),
+            ir::Instruction::Binary { op, lhs, rhs, dst } => {
+                let dst = generate_mir_operand(dst);
+
+                match op {
+                    ast::BinaryOperator::Divide | ast::BinaryOperator::Modulo => {
+                        let src = if matches!(op, ast::BinaryOperator::Divide) {
+                            // Quotient placed in `%eax`.
+                            Operand::Register(Reg::AX)
+                        } else {
+                            // Remainder placed in `%edx`.
+                            Operand::Register(Reg::DX)
+                        };
+
+                        instructions.extend([
+                            Instruction::Mov {
+                                src: generate_mir_operand(lhs),
+                                dst: Operand::Register(Reg::AX),
+                            },
+                            Instruction::Cdq,
+                            Instruction::Idiv(generate_mir_operand(rhs)),
+                            Instruction::Mov { src, dst },
+                        ]);
+                    }
+                    _ => {
+                        let op = ast_to_mir_binop(*op).unwrap_or_else(|| {
+                            panic!(
+                                "ast::BinaryOperator '{op:?}' could not be converted to mir::BinaryOperator"
+                            );
+                        });
+
+                        instructions.extend([
+                            Instruction::Mov {
+                                src: generate_mir_operand(lhs),
+                                dst,
+                            },
+                            Instruction::Binary {
+                                op,
+                                rhs: generate_mir_operand(rhs),
+                                dst,
+                            },
+                        ]);
+                    }
+                }
+            }
         }
     }
 
@@ -236,6 +323,20 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>) -> isize {
                     *dst = resolve_symbol(ident);
                 }
             }
+            Instruction::Binary { rhs, dst, .. } => {
+                if let Operand::Symbol { ident } = rhs {
+                    *rhs = resolve_symbol(ident);
+                }
+
+                if let Operand::Symbol { ident } = dst {
+                    *dst = resolve_symbol(ident);
+                }
+            }
+            Instruction::Idiv(div) => {
+                if let Operand::Symbol { ident } = div {
+                    *div = resolve_symbol(ident);
+                }
+            }
             _ => {}
         }
     }
@@ -273,9 +374,94 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                 // Ensures the two new instructions are skipped.
                 i += 1;
             }
+            Instruction::Idiv(div) if matches!(div, Operand::Imm32(_)) => {
+                let div = *div;
+
+                instructions.splice(
+                    i..=i,
+                    [
+                        Instruction::Mov {
+                            src: div,
+                            dst: Operand::Register(Reg::R10),
+                        },
+                        Instruction::Idiv(Operand::Register(Reg::R10)),
+                    ],
+                );
+
+                // Ensures the two new instructions are skipped.
+                i += 1;
+            }
+            Instruction::Binary { op, rhs, dst }
+                if matches!(op, BinaryOperator::Add | BinaryOperator::Sub)
+                    && rhs.is_memory_operand()
+                    && dst.is_memory_operand() =>
+            {
+                let rhs = *rhs;
+                let dst = *dst;
+                let op = *op;
+
+                instructions.splice(
+                    i..=i,
+                    [
+                        Instruction::Mov {
+                            src: rhs,
+                            dst: Operand::Register(Reg::R10),
+                        },
+                        Instruction::Binary {
+                            op,
+                            rhs: Operand::Register(Reg::R10),
+                            dst,
+                        },
+                    ],
+                );
+
+                // Ensures the two new instructions are skipped.
+                i += 1;
+            }
+            Instruction::Binary {
+                op: BinaryOperator::Imul,
+                rhs,
+                dst,
+            } if dst.is_memory_operand() => {
+                let rhs = *rhs;
+                let dst = *dst;
+
+                instructions.splice(
+                    i..=i,
+                    [
+                        Instruction::Mov {
+                            src: dst,
+                            dst: Operand::Register(Reg::R11),
+                        },
+                        Instruction::Binary {
+                            op: BinaryOperator::Imul,
+                            rhs,
+                            dst: Operand::Register(Reg::R11),
+                        },
+                        Instruction::Mov {
+                            src: Operand::Register(Reg::R11),
+                            dst,
+                        },
+                    ],
+                );
+
+                // Ensures the three new instructions are skipped.
+                i += 2;
+            }
             _ => {}
         }
 
         i += 1;
+    }
+}
+
+/// Converts an _AST_ binary operator to it's x86-64 _MIR_ equivalent, returning
+/// `None` if no equivalent exists.
+const fn ast_to_mir_binop(op: ast::BinaryOperator) -> Option<BinaryOperator> {
+    match op {
+        ast::BinaryOperator::Add => Some(BinaryOperator::Add),
+        ast::BinaryOperator::Subtract => Some(BinaryOperator::Sub),
+        ast::BinaryOperator::Multiply => Some(BinaryOperator::Imul),
+        _ => None,
     }
 }

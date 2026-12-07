@@ -6,7 +6,7 @@
 use std::io::{self, BufWriter, Write};
 
 use crate::Context;
-use crate::compiler::targets::x86_64::{self, MIRx86, UnaryOperator};
+use crate::compiler::targets::x86_64::{self, BinaryOperator, MIRx86, UnaryOperator};
 
 /// Emits _gas-x86-64-linux_ textual assembly from a x86-64 machine intermediate
 /// representation (_MIR_) to `writer`.
@@ -88,6 +88,22 @@ fn emit_asm_instruction(instruction: &x86_64::Instruction<'_>) -> String {
             UnaryOperator::Not => format!("notl\t{}", emit_asm_operand(dst, 4, false)),
             UnaryOperator::Neg => format!("negl\t{}", emit_asm_operand(dst, 4, false)),
         },
+        x86_64::Instruction::Binary { op, rhs, dst } => {
+            let (inst, size, use_high_byte) = match op {
+                BinaryOperator::Add => ("addl", 4, false),
+                BinaryOperator::Sub => ("subl", 4, false),
+                BinaryOperator::Imul => ("imull", 4, false),
+            };
+
+            format!(
+                "{}\t{}, {}",
+                inst,
+                emit_asm_operand(rhs, size, use_high_byte),
+                emit_asm_operand(dst, 4, use_high_byte)
+            )
+        }
+        x86_64::Instruction::Idiv(div) => format!("idivl\t{}", emit_asm_operand(div, 4, false)),
+        x86_64::Instruction::Cdq => "cdq".into(),
         x86_64::Instruction::StackAllocate(v) => format!("subq\t${v}, %rsp"),
         // Emit the function epilogue:
         //
@@ -125,12 +141,34 @@ fn emit_asm_operand(op: &x86_64::Operand<'_>, size: u8, use_high_byte: bool) -> 
                 _ => panic!("invalid register size for AX: '{size}'"),
             }
             .to_string(),
+            x86_64::Reg::DX => match size {
+                1 => {
+                    if use_high_byte {
+                        "%dh"
+                    } else {
+                        "%dl"
+                    }
+                }
+                2 => "%dx",
+                4 => "%edx",
+                8 => "%rdx",
+                _ => panic!("invalid register size for DX: '{size}'"),
+            }
+            .to_string(),
             x86_64::Reg::R10 => match size {
                 1 => "%r10b",
                 2 => "%r10w",
                 4 => "%r10d",
                 8 => "%r10",
                 _ => panic!("invalid register size for R10: '{size}'"),
+            }
+            .to_string(),
+            x86_64::Reg::R11 => match size {
+                1 => "%r11b",
+                2 => "%r11w",
+                4 => "%r11d",
+                8 => "%r11",
+                _ => panic!("invalid register size for R11: '{size}'"),
             }
             .to_string(),
         },

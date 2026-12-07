@@ -491,7 +491,7 @@ fn expect_token<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ))
 }
 
-/// Converts a token type to a `UnaryOperator`, or `None` if it is not
+/// Converts a token type to a `UnaryOperator`, returning `None` if it is not
 /// applicable.
 const fn ty_to_unop(ty: &TokenType<'_>) -> Option<UnaryOperator> {
     match ty {
@@ -501,7 +501,7 @@ const fn ty_to_unop(ty: &TokenType<'_>) -> Option<UnaryOperator> {
     }
 }
 
-/// Converts a token type to a `BinaryOperator`, or `None` if it is not
+/// Converts a token type to a `BinaryOperator`, returning `None` if it is not
 /// applicable.
 const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
     match ty {
