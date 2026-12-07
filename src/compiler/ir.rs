@@ -193,5 +193,6 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression, builder: &mut TACBuilder<'a>
 
             dst
         }
+        ast::Expression::Binary { .. } => todo!(),
     }
 }

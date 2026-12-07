@@ -71,6 +71,11 @@ pub enum Expression {
         expr: Box<Expression>,
         is_prefix: bool,
     },
+    Binary {
+        op: BinaryOperator,
+        lhs: Box<Expression>,
+        rhs: Box<Expression>,
+    },
 }
 
 impl fmt::Display for Expression {
@@ -88,6 +93,9 @@ impl fmt::Display for Expression {
                     write!(f, "{expr}{op}")
                 }
             }
+            Expression::Binary { op, lhs, rhs, .. } => {
+                write!(f, "{lhs} {op} {rhs}")
+            }
         }
     }
 }
@@ -104,6 +112,43 @@ impl fmt::Display for UnaryOperator {
         let op = match self {
             UnaryOperator::Complement => "~",
             UnaryOperator::Negate => "-",
+        };
+
+        write!(f, "{op}")
+    }
+}
+
+/// _AST_ binary operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOperator {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Modulo,
+}
+
+impl BinaryOperator {
+    /// Returns the operator's precedence, with higher values indicating
+    /// tighter binding.
+    pub const fn precedence(self) -> u8 {
+        match self {
+            // _C17_ 6.5.6 (additive-expression)
+            BinaryOperator::Add | BinaryOperator::Subtract => 13,
+            // _C17_ 6.5.5 (multiplicative-expression)
+            BinaryOperator::Multiply | BinaryOperator::Divide | BinaryOperator::Modulo => 14,
+        }
+    }
+}
+
+impl fmt::Display for BinaryOperator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let op = match self {
+            BinaryOperator::Add => "+",
+            BinaryOperator::Subtract => "-",
+            BinaryOperator::Multiply => "*",
+            BinaryOperator::Divide => "/",
+            BinaryOperator::Modulo => "%",
         };
 
         write!(f, "{op}")
@@ -213,7 +258,7 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 // Consume the "return" token.
                 let _ = iter.next();
 
-                let expr = parse_expression(ctx, iter)?;
+                let expr = parse_expression(ctx, iter, 0)?;
                 expect_token(ctx, iter, TokenType::Semicolon)?;
 
                 Ok(Statement::Return(expr))
@@ -237,8 +282,40 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
 fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
+    min_precedence: u8,
 ) -> Result<Expression> {
-    parse_factor(ctx, iter)
+    let mut lhs = parse_factor(ctx, iter)?;
+    let mut next = iter.peek().map(Result::as_ref).transpose()?;
+
+    while let Some(token) = next {
+        let Some(op) = ty_to_binop(&token.ty) else {
+            break;
+        };
+
+        if op.precedence() < min_precedence {
+            break;
+        }
+
+        // Consume the peeked token.
+        let _ = iter
+            .next()
+            .expect("next token should be present")
+            .expect("next token should be ok");
+
+        // Parse the right-hand side at a higher precedence to enforce
+        // left associativity.
+        let rhs = parse_expression(ctx, iter, op.precedence() + 1)?;
+
+        lhs = Expression::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+        };
+
+        next = iter.peek().map(Result::as_ref).transpose()?;
+    }
+
+    Ok(lhs)
 }
 
 /// Parses an _AST_ expression or sub-expression (factor) from a `Token`
@@ -272,7 +349,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
             }
             TokenType::LParen => {
                 // Recursively parse the parenthesized expression.
-                let inner = parse_expression(ctx, iter)?;
+                let inner = parse_expression(ctx, iter, 0)?;
 
                 expect_token(ctx, iter, TokenType::RParen)?;
 
@@ -420,6 +497,19 @@ const fn ty_to_unop(ty: &TokenType<'_>) -> Option<UnaryOperator> {
     match ty {
         TokenType::Operator(OperatorKind::BitNot) => Some(UnaryOperator::Complement),
         TokenType::Operator(OperatorKind::Minus) => Some(UnaryOperator::Negate),
+        _ => None,
+    }
+}
+
+/// Converts a token type to a `BinaryOperator`, or `None` if it is not
+/// applicable.
+const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
+    match ty {
+        TokenType::Operator(OperatorKind::Plus) => Some(BinaryOperator::Add),
+        TokenType::Operator(OperatorKind::Minus) => Some(BinaryOperator::Subtract),
+        TokenType::Operator(OperatorKind::Asterisk) => Some(BinaryOperator::Multiply),
+        TokenType::Operator(OperatorKind::Division) => Some(BinaryOperator::Divide),
+        TokenType::Operator(OperatorKind::Remainder) => Some(BinaryOperator::Modulo),
         _ => None,
     }
 }
