@@ -96,6 +96,8 @@ pub enum OperatorKind {
     LessThanEq,
     /// `>=` – greater‑than or equal
     GreaterThanEq,
+    /// `=` – simple assignment
+    Assign,
 }
 
 impl fmt::Display for OperatorKind {
@@ -123,6 +125,7 @@ impl fmt::Display for OperatorKind {
             OperatorKind::GreaterThan => write!(f, "op('>')"),
             OperatorKind::LessThanEq => write!(f, "op('<=')"),
             OperatorKind::GreaterThanEq => write!(f, "op('>=')"),
+            OperatorKind::Assign => write!(f, "op('=')"),
         }
     }
 }
@@ -152,6 +155,7 @@ impl fmt::Debug for OperatorKind {
             OperatorKind::GreaterThan => write!(f, ">"),
             OperatorKind::LessThanEq => write!(f, "<="),
             OperatorKind::GreaterThanEq => write!(f, ">="),
+            OperatorKind::Assign => write!(f, "="),
         }
     }
 }
@@ -678,6 +682,11 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Eq),
+                            loc: self.token_location(col),
+                        }));
+                    } else {
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::Assign),
                             loc: self.token_location(col),
                         }));
                     }
