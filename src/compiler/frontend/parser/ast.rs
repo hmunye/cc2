@@ -105,6 +105,7 @@ impl fmt::Display for Expression {
 pub enum UnaryOperator {
     Complement,
     Negate,
+    Not,
 }
 
 impl fmt::Display for UnaryOperator {
@@ -112,6 +113,7 @@ impl fmt::Display for UnaryOperator {
         let op = match self {
             UnaryOperator::Complement => "~",
             UnaryOperator::Negate => "-",
+            UnaryOperator::Not => "!",
         };
 
         write!(f, "{op}")
@@ -131,6 +133,14 @@ pub enum BinaryOperator {
     BitXor,
     ShiftLeft,
     ShiftRight,
+    LogAnd,
+    LogOr,
+    Eq,
+    NotEq,
+    OrdLess,
+    OrdLessEq,
+    OrdGreater,
+    OrdGreaterEq,
 }
 
 impl BinaryOperator {
@@ -138,12 +148,23 @@ impl BinaryOperator {
     /// tighter binding.
     pub const fn precedence(self) -> u8 {
         match self {
+            // _C17_ 6.5.14 (logical-OR-expression)
+            BinaryOperator::LogOr => 5,
+            // _C17_ 6.5.13 (logical-AND-expression)
+            BinaryOperator::LogAnd => 6,
             // _C17_ 6.5.12 (inclusive-OR-expression)
             BinaryOperator::BitOr => 7,
             // _C17_ 6.5.11 (exclusive-OR-expression)
             BinaryOperator::BitXor => 8,
             // _C17_ 6.5.10 (AND-expression)
             BinaryOperator::BitAnd => 9,
+            // _C17_ 6.5.9 (equality-expression)
+            BinaryOperator::Eq | BinaryOperator::NotEq => 10,
+            // _C17_ 6.5.8 (relational-expression)
+            BinaryOperator::OrdLess
+            | BinaryOperator::OrdLessEq
+            | BinaryOperator::OrdGreater
+            | BinaryOperator::OrdGreaterEq => 11,
             // _C17_ 6.5.7 (shift-expression)
             BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight => 12,
             // _C17_ 6.5.6 (additive-expression)
@@ -167,6 +188,14 @@ impl fmt::Display for BinaryOperator {
             BinaryOperator::BitXor => "^",
             BinaryOperator::ShiftLeft => "<<",
             BinaryOperator::ShiftRight => ">>",
+            BinaryOperator::LogAnd => "&&",
+            BinaryOperator::LogOr => "||",
+            BinaryOperator::Eq => "==",
+            BinaryOperator::NotEq => "!=",
+            BinaryOperator::OrdLess => "<",
+            BinaryOperator::OrdLessEq => "<=",
+            BinaryOperator::OrdGreater => ">",
+            BinaryOperator::OrdGreaterEq => ">=",
         };
 
         write!(f, "{op}")
@@ -352,7 +381,9 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
         match token.ty {
             TokenType::Constant(v) => Ok(Expression::Constant(v)),
-            TokenType::Operator(OperatorKind::BitNot | OperatorKind::Minus) => {
+            TokenType::Operator(
+                OperatorKind::BitNot | OperatorKind::Minus | OperatorKind::LogNot,
+            ) => {
                 let unop = ty_to_unop(&token.ty)
                     .expect("expected prefix unary operator when parsing factor");
 
@@ -430,7 +461,10 @@ fn parse_ident<'a, I: Iterator<Item = Result<Token<'a>>>>(
             }
         }
     } else {
-        Err(fmt_err!(ctx.program, "expected '<ident>' at end of input"))
+        Err(fmt_err!(
+            ctx.program,
+            "expected '<identifier>' at end of input"
+        ))
     }
 }
 
@@ -515,6 +549,7 @@ const fn ty_to_unop(ty: &TokenType<'_>) -> Option<UnaryOperator> {
     match ty {
         TokenType::Operator(OperatorKind::BitNot) => Some(UnaryOperator::Complement),
         TokenType::Operator(OperatorKind::Minus) => Some(UnaryOperator::Negate),
+        TokenType::Operator(OperatorKind::LogNot) => Some(UnaryOperator::Not),
         _ => None,
     }
 }
@@ -533,6 +568,14 @@ const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
         TokenType::Operator(OperatorKind::BitXor) => Some(BinaryOperator::BitXor),
         TokenType::Operator(OperatorKind::ShiftLeft) => Some(BinaryOperator::ShiftLeft),
         TokenType::Operator(OperatorKind::ShiftRight) => Some(BinaryOperator::ShiftRight),
+        TokenType::Operator(OperatorKind::LogAnd) => Some(BinaryOperator::LogAnd),
+        TokenType::Operator(OperatorKind::LogOr) => Some(BinaryOperator::LogOr),
+        TokenType::Operator(OperatorKind::Eq) => Some(BinaryOperator::Eq),
+        TokenType::Operator(OperatorKind::NotEq) => Some(BinaryOperator::NotEq),
+        TokenType::Operator(OperatorKind::LessThan) => Some(BinaryOperator::OrdLess),
+        TokenType::Operator(OperatorKind::LessThanEq) => Some(BinaryOperator::OrdLessEq),
+        TokenType::Operator(OperatorKind::GreaterThan) => Some(BinaryOperator::OrdGreater),
+        TokenType::Operator(OperatorKind::GreaterThanEq) => Some(BinaryOperator::OrdGreaterEq),
         _ => None,
     }
 }

@@ -220,9 +220,11 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
             ir::Instruction::Unary { op, src, dst } => {
                 let dst = generate_mir_operand(dst);
 
+                #[allow(clippy::match_wildcard_for_single_variants)]
                 let op = match op {
                     ast::UnaryOperator::Negate => UnaryOperator::Neg,
                     ast::UnaryOperator::Complement => UnaryOperator::Not,
+                    _ => panic!("should only encounter negation and complement operators"),
                 };
 
                 instructions.extend([
