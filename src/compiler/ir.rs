@@ -58,6 +58,20 @@ pub enum Instruction<'a> {
         rhs: Value<'a>,
         dst: Value<'a>,
     },
+    Copy {
+        src: Value<'a>,
+        dst: Value<'a>,
+    },
+    Jump(String),
+    JumpIfZero {
+        cond: Value<'a>,
+        target: String,
+    },
+    JumpIfNotZero {
+        cond: Value<'a>,
+        target: String,
+    },
+    Label(String),
 }
 
 impl fmt::Display for Instruction<'_> {
@@ -96,6 +110,45 @@ impl fmt::Display for Instruction<'_> {
                     width = width
                 )
             }
+            Instruction::Copy { src, dst } => {
+                let src_str = format!("{src}");
+                let len = src_str.len();
+
+                let max_width: usize = 32;
+                let width = max_width.saturating_sub(len);
+
+                write!(
+                    f,
+                    "{:<17}{src_str} {:>width$}  {dst}",
+                    "Copy",
+                    "->",
+                    width = width
+                )
+            }
+            Instruction::Jump(target) => write!(f, "{:<17}{:?}", "Jump", target),
+            Instruction::JumpIfZero { cond, target }
+            | Instruction::JumpIfNotZero { cond, target } => {
+                let cond_str = format!("{cond}");
+                let len = cond_str.len();
+
+                let max_width: usize = 32;
+                let width = max_width.saturating_sub(len);
+
+                let inst = match self {
+                    Instruction::JumpIfZero { .. } => "JumpIfZero",
+                    Instruction::JumpIfNotZero { .. } => "JumpIfNotZero",
+                    _ => unreachable!(),
+                };
+
+                write!(
+                    f,
+                    "{:<17}{cond_str} {:>width$}  {target:?}",
+                    inst,
+                    "->",
+                    width = width
+                )
+            }
+            Instruction::Label(label) => write!(f, "{:<17}{:?}", "Label", label),
         }
     }
 }
@@ -122,6 +175,7 @@ impl fmt::Display for Value<'_> {
 struct TACBuilder<'a> {
     instructions: Vec<Instruction<'a>>,
     tmp_count: usize,
+    label_count: usize,
     fn_ident: &'a str,
 }
 
@@ -133,6 +187,15 @@ impl TACBuilder<'_> {
         self.tmp_count += 1;
 
         ident
+    }
+
+    /// Generates a unique label identifier, appending `suffix`.
+    fn new_label(&mut self, suffix: &str) -> String {
+        // The `.` separator prevents collisions with user-defined labels.
+        let label = format!("{}.lbl.{}.{suffix}", self.fn_ident, self.label_count);
+        self.label_count += 1;
+
+        label
     }
 }
 
@@ -214,28 +277,106 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression, builder: &mut TACBuilder<'a>
 
             dst
         }
-        ast::Expression::Binary { op, lhs, rhs } => {
-            // _C17_ 5.1.2.3
-            //
-            // If A is not sequenced before or after B, then A and B are
-            // unsequenced. Either operand may be evaluated first.
-            let tmp = builder.new_tmp();
+        ast::Expression::Binary { op, lhs, rhs, .. } => {
+            match op {
+                ast::BinaryOperator::LogAnd | ast::BinaryOperator::LogOr => {
+                    let tmp = builder.new_tmp();
+                    let lhs = generate_ir_value(lhs, builder);
 
-            let lhs = generate_ir_value(lhs, builder);
-            let rhs = generate_ir_value(rhs, builder);
+                    let dst = Value::Var {
+                        ident: Cow::Owned(tmp),
+                    };
 
-            let dst = Value::Var {
-                ident: Cow::Owned(tmp),
-            };
+                    // Short-circuit `&&` when `lhs` evaluates to zero, skipping
+                    // execution of the `rhs` instructions.
+                    if matches!(op, ast::BinaryOperator::LogAnd) {
+                        let f_lbl = builder.new_label("and.false");
+                        let e_lbl = builder.new_label("and.end");
 
-            builder.instructions.push(Instruction::Binary {
-                op: *op,
-                lhs,
-                rhs,
-                dst: dst.clone(),
-            });
+                        builder.instructions.push(Instruction::JumpIfZero {
+                            cond: lhs,
+                            target: f_lbl.clone(),
+                        });
 
-            dst
+                        // Evaluate `rhs` iff `lhs` evaluates to non-zero.
+                        let rhs = generate_ir_value(rhs, builder);
+
+                        builder.instructions.extend([
+                            Instruction::JumpIfZero {
+                                cond: rhs,
+                                target: f_lbl.clone(),
+                            },
+                            Instruction::Copy {
+                                src: Value::Constant(ConstantValue::Int(1)),
+                                dst: dst.clone(),
+                            },
+                            Instruction::Jump(e_lbl.clone()),
+                            Instruction::Label(f_lbl),
+                            Instruction::Copy {
+                                src: Value::Constant(ConstantValue::Int(0)),
+                                dst: dst.clone(),
+                            },
+                            Instruction::Label(e_lbl),
+                        ]);
+                    } else {
+                        // Short-circuit `||` when `lhs` evaluates to non-zero,
+                        // skipping execution of the `rhs` instructions.
+                        let t_lbl = builder.new_label("or.true");
+                        let e_lbl = builder.new_label("or.end");
+
+                        builder.instructions.push(Instruction::JumpIfNotZero {
+                            cond: lhs,
+                            target: t_lbl.clone(),
+                        });
+
+                        // Evaluate `rhs` iff `lhs` evaluates to zero.
+                        let rhs = generate_ir_value(rhs, builder);
+
+                        builder.instructions.extend([
+                            Instruction::JumpIfNotZero {
+                                cond: rhs,
+                                target: t_lbl.clone(),
+                            },
+                            Instruction::Copy {
+                                src: Value::Constant(ConstantValue::Int(0)),
+                                dst: dst.clone(),
+                            },
+                            Instruction::Jump(e_lbl.clone()),
+                            Instruction::Label(t_lbl),
+                            Instruction::Copy {
+                                src: Value::Constant(ConstantValue::Int(1)),
+                                dst: dst.clone(),
+                            },
+                            Instruction::Label(e_lbl),
+                        ]);
+                    }
+
+                    dst
+                }
+                _ => {
+                    // _C17_ 5.1.2.3
+                    //
+                    // If A is not sequenced before or after B, then A and B are
+                    // unsequenced. Either operand may be evaluated first.
+                    let tmp = builder.new_tmp();
+
+                    let lhs = generate_ir_value(lhs, builder);
+                    let rhs = generate_ir_value(rhs, builder);
+
+                    let dst = Value::Var {
+                        ident: Cow::Owned(tmp),
+                    };
+
+                    builder.instructions.push(Instruction::Binary {
+                        op: *op,
+                        lhs,
+                        rhs,
+                        dst: dst.clone(),
+                    });
+
+                    dst
+                }
+            }
         }
     }
 }
