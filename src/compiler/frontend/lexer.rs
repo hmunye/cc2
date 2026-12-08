@@ -78,6 +78,24 @@ pub enum OperatorKind {
     ShiftLeft,
     /// `>>` – bitwise right shift
     ShiftRight,
+    /// `!` – logical NOT
+    LogNot,
+    /// `&&` – logical AND
+    LogAnd,
+    /// `||` – logical OR
+    LogOr,
+    /// `==` – equality
+    Eq,
+    /// `!=` – inequality
+    NotEq,
+    /// `<` – less‑than
+    LessThan,
+    /// `>` – greater‑than
+    GreaterThan,
+    /// `<=` – less‑than or equal
+    LessThanEq,
+    /// `>=` – greater‑than or equal
+    GreaterThanEq,
 }
 
 impl fmt::Display for OperatorKind {
@@ -96,6 +114,15 @@ impl fmt::Display for OperatorKind {
             OperatorKind::BitXor => write!(f, "op('^')"),
             OperatorKind::ShiftLeft => write!(f, "op('<<')"),
             OperatorKind::ShiftRight => write!(f, "op('>>')"),
+            OperatorKind::LogNot => write!(f, "op('!')"),
+            OperatorKind::LogAnd => write!(f, "op('&&')"),
+            OperatorKind::LogOr => write!(f, "op('||')"),
+            OperatorKind::Eq => write!(f, "op('==')"),
+            OperatorKind::NotEq => write!(f, "op('!=')"),
+            OperatorKind::LessThan => write!(f, "op('<')"),
+            OperatorKind::GreaterThan => write!(f, "op('>')"),
+            OperatorKind::LessThanEq => write!(f, "op('<=')"),
+            OperatorKind::GreaterThanEq => write!(f, "op('>=')"),
         }
     }
 }
@@ -116,6 +143,15 @@ impl fmt::Debug for OperatorKind {
             OperatorKind::BitXor => write!(f, "^"),
             OperatorKind::ShiftLeft => write!(f, "<<"),
             OperatorKind::ShiftRight => write!(f, ">>"),
+            OperatorKind::LogNot => write!(f, "!"),
+            OperatorKind::LogAnd => write!(f, "&&"),
+            OperatorKind::LogOr => write!(f, "||"),
+            OperatorKind::Eq => write!(f, "=="),
+            OperatorKind::NotEq => write!(f, "!="),
+            OperatorKind::LessThan => write!(f, "<"),
+            OperatorKind::GreaterThan => write!(f, ">"),
+            OperatorKind::LessThanEq => write!(f, "<="),
+            OperatorKind::GreaterThanEq => write!(f, ">="),
         }
     }
 }
@@ -530,18 +566,36 @@ impl<'a> Iterator for Lexer<'a> {
                 b'&' => {
                     self.cur += 1;
 
-                    return Some(Ok(Token {
-                        ty: TokenType::Operator(OperatorKind::Ampersand),
-                        loc: self.token_location(col),
-                    }));
+                    if self.has_next() && self.first() == b'&' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::LogAnd),
+                            loc: self.token_location(col),
+                        }));
+                    } else {
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::Ampersand),
+                            loc: self.token_location(col),
+                        }));
+                    }
                 }
                 b'|' => {
                     self.cur += 1;
 
-                    return Some(Ok(Token {
-                        ty: TokenType::Operator(OperatorKind::BitOr),
-                        loc: self.token_location(col),
-                    }));
+                    if self.has_next() && self.first() == b'|' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::LogOr),
+                            loc: self.token_location(col),
+                        }));
+                    } else {
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::BitOr),
+                            loc: self.token_location(col),
+                        }));
+                    }
                 }
                 b'^' => {
                     self.cur += 1;
@@ -561,6 +615,18 @@ impl<'a> Iterator for Lexer<'a> {
                             ty: TokenType::Operator(OperatorKind::ShiftLeft),
                             loc: self.token_location(col),
                         }));
+                    } else if self.has_next() && self.first() == b'=' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::LessThanEq),
+                            loc: self.token_location(col),
+                        }));
+                    } else {
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::LessThan),
+                            loc: self.token_location(col),
+                        }));
                     }
                 }
                 b'>' => {
@@ -571,6 +637,47 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::ShiftRight),
+                            loc: self.token_location(col),
+                        }));
+                    } else if self.has_next() && self.first() == b'=' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::GreaterThanEq),
+                            loc: self.token_location(col),
+                        }));
+                    } else {
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::GreaterThan),
+                            loc: self.token_location(col),
+                        }));
+                    }
+                }
+                b'!' => {
+                    self.cur += 1;
+
+                    if self.has_next() && self.first() == b'=' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::NotEq),
+                            loc: self.token_location(col),
+                        }));
+                    } else {
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::LogNot),
+                            loc: self.token_location(col),
+                        }));
+                    }
+                }
+                b'=' => {
+                    self.cur += 1;
+
+                    if self.has_next() && self.first() == b'=' {
+                        self.cur += 1;
+
+                        return Some(Ok(Token {
+                            ty: TokenType::Operator(OperatorKind::Eq),
                             loc: self.token_location(col),
                         }));
                     }
