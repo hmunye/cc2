@@ -60,8 +60,22 @@ pub enum Instruction<'a> {
         rhs: Operand<'a>,
         dst: Operand<'a>,
     },
+    Cmp {
+        rhs: Operand<'a>,
+        lhs: Operand<'a>,
+    },
     Idiv(Operand<'a>),
     Cdq,
+    Jmp(&'a str),
+    JmpC {
+        code: CondCode,
+        target: &'a str,
+    },
+    SetC {
+        code: CondCode,
+        dst: Operand<'a>,
+    },
+    Label(&'a str),
     StackAllocate(isize),
     Ret,
 }
@@ -100,8 +114,29 @@ impl fmt::Display for Instruction<'_> {
                     width = width
                 )
             }
+            Instruction::Cmp { rhs, lhs } => {
+                let rhs_str = format!("{rhs}");
+                let len = rhs_str.len();
+
+                let max_width: usize = 32;
+                let width = max_width.saturating_sub(len);
+
+                write!(
+                    f,
+                    "{:<15}{rhs_str} {:>width$}  {lhs}",
+                    "Cmp",
+                    "->",
+                    width = width
+                )
+            }
             Instruction::Idiv(div) => write!(f, "{:<15}{div}", "Idiv"),
             Instruction::Cdq => write!(f, "Cdq"),
+            Instruction::Jmp(target) => write!(f, "{:<15}{target:?}", "Jmp"),
+            Instruction::JmpC { code, target } => {
+                write!(f, "{:<15}{target:?}", format!("Jmp{code:?}"))
+            }
+            Instruction::SetC { code, dst } => write!(f, "{:<15}{dst}", format!("Set{code:?}")),
+            Instruction::Label(label) => write!(f, "{:<15}{label:?}", "Label"),
             Instruction::StackAllocate(i) => write!(f, "{:<15}{i}", "StackAllocate"),
             Instruction::Ret => write!(f, "Ret"),
         }
@@ -153,6 +188,30 @@ pub enum Reg {
     /// `%r11` (64-bit), `%r11d` (32-bit), `%r11w` (16-bit), `%r11b`
     /// (8-bit low).
     R11,
+}
+
+/// x86-64 _MIR_ conditional code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CondCode {
+    E,
+    NE,
+    G,
+    GE,
+    L,
+    LE,
+}
+
+impl fmt::Display for CondCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CondCode::E => write!(f, "e"),
+            CondCode::NE => write!(f, "ne"),
+            CondCode::G => write!(f, "g"),
+            CondCode::GE => write!(f, "ge"),
+            CondCode::L => write!(f, "l"),
+            CondCode::LE => write!(f, "le"),
+        }
+    }
 }
 
 /// x86-64 _MIR_ unary operator.
@@ -220,20 +279,38 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
             ir::Instruction::Unary { op, src, dst } => {
                 let dst = generate_mir_operand(dst);
 
-                #[allow(clippy::match_wildcard_for_single_variants)]
-                let op = match op {
-                    ast::UnaryOperator::Negate => UnaryOperator::Neg,
-                    ast::UnaryOperator::Complement => UnaryOperator::Not,
-                    _ => panic!("should only encounter negation and complement operators"),
-                };
+                if matches!(op, ast::UnaryOperator::Not) {
+                    instructions.extend([
+                        Instruction::Cmp {
+                            rhs: Operand::Imm32(0),
+                            lhs: generate_mir_operand(src),
+                        },
+                        Instruction::Mov {
+                            src: Operand::Imm32(0),
+                            dst,
+                        },
+                        Instruction::SetC {
+                            code: CondCode::E,
+                            dst,
+                        },
+                    ]);
+                } else {
+                    let op = match op {
+                        ast::UnaryOperator::Complement => UnaryOperator::Not,
+                        ast::UnaryOperator::Negate => UnaryOperator::Neg,
+                        ast::UnaryOperator::Not => unreachable!(
+                            "unary operators other than complement and negation should not reach this match arm"
+                        ),
+                    };
 
-                instructions.extend([
-                    Instruction::Mov {
-                        src: generate_mir_operand(src),
-                        dst,
-                    },
-                    Instruction::Unary { op, dst },
-                ]);
+                    instructions.extend([
+                        Instruction::Mov {
+                            src: generate_mir_operand(src),
+                            dst,
+                        },
+                        Instruction::Unary { op, dst },
+                    ]);
+                }
             }
             ir::Instruction::Binary { op, lhs, rhs, dst } => {
                 let dst = generate_mir_operand(dst);
@@ -258,6 +335,36 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                             Instruction::Mov { src, dst },
                         ]);
                     }
+                    ast::BinaryOperator::OrdGreater
+                    | ast::BinaryOperator::OrdLess
+                    | ast::BinaryOperator::OrdLessEq
+                    | ast::BinaryOperator::OrdGreaterEq
+                    | ast::BinaryOperator::Eq
+                    | ast::BinaryOperator::NotEq => {
+                        let cc = match op {
+                            ast::BinaryOperator::OrdGreater => CondCode::G,
+                            ast::BinaryOperator::OrdLess => CondCode::L,
+                            ast::BinaryOperator::OrdLessEq => CondCode::LE,
+                            ast::BinaryOperator::OrdGreaterEq => CondCode::GE,
+                            ast::BinaryOperator::Eq => CondCode::E,
+                            ast::BinaryOperator::NotEq => CondCode::NE,
+                            _ => unreachable!(
+                                "non-relational/equality binary operators should not reach this match arm"
+                            ),
+                        };
+
+                        instructions.extend([
+                            Instruction::Cmp {
+                                rhs: generate_mir_operand(rhs),
+                                lhs: generate_mir_operand(lhs),
+                            },
+                            Instruction::Mov {
+                                src: Operand::Imm32(0),
+                                dst,
+                            },
+                            Instruction::SetC { code: cc, dst },
+                        ]);
+                    }
                     _ => {
                         let op = ast_to_mir_binop(*op).unwrap_or_else(|| {
                             panic!(
@@ -279,7 +386,37 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                     }
                 }
             }
-            _ => todo!(),
+            ir::Instruction::Copy { src, dst } => {
+                instructions.push(Instruction::Mov {
+                    src: generate_mir_operand(src),
+                    dst: generate_mir_operand(dst),
+                });
+            }
+            ir::Instruction::Jump(label) => {
+                instructions.push(Instruction::Jmp(label.as_str()));
+            }
+            ir::Instruction::JumpIfZero { cond, target }
+            | ir::Instruction::JumpIfNotZero { cond, target } => {
+                let code = if let ir::Instruction::JumpIfZero { .. } = inst {
+                    CondCode::E
+                } else {
+                    CondCode::NE
+                };
+
+                instructions.extend([
+                    Instruction::Cmp {
+                        rhs: Operand::Imm32(0),
+                        lhs: generate_mir_operand(cond),
+                    },
+                    Instruction::JmpC {
+                        code,
+                        target: target.as_str(),
+                    },
+                ]);
+            }
+            ir::Instruction::Label(label) => {
+                instructions.push(Instruction::Label(label.as_str()));
+            }
         }
     }
 
@@ -333,7 +470,7 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>) -> isize {
                     *dst = resolve_symbol(ident);
                 }
             }
-            Instruction::Unary { dst, .. } => {
+            Instruction::Unary { dst, .. } | Instruction::SetC { dst, .. } => {
                 if let Operand::Symbol { ident } = dst {
                     *dst = resolve_symbol(ident);
                 }
@@ -345,6 +482,15 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>) -> isize {
 
                 if let Operand::Symbol { ident } = dst {
                     *dst = resolve_symbol(ident);
+                }
+            }
+            Instruction::Cmp { rhs, lhs } => {
+                if let Operand::Symbol { ident, .. } = rhs {
+                    *rhs = resolve_symbol(ident);
+                }
+
+                if let Operand::Symbol { ident, .. } = lhs {
+                    *lhs = resolve_symbol(ident);
                 }
             }
             Instruction::Idiv(div) => {
@@ -493,6 +639,46 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                         },
                     ],
                 );
+
+                // Ensures the two new instructions are skipped.
+                i += 1;
+            }
+            Instruction::Cmp { rhs, lhs }
+                if (rhs.is_memory_operand() && lhs.is_memory_operand())
+                    || matches!(lhs, Operand::Imm32(_)) =>
+            {
+                let rhs = *rhs;
+                let lhs = *lhs;
+
+                if let Operand::Imm32(_) = lhs {
+                    instructions.splice(
+                        i..=i,
+                        [
+                            Instruction::Mov {
+                                src: lhs,
+                                dst: Operand::Register(Reg::R11),
+                            },
+                            Instruction::Cmp {
+                                rhs,
+                                lhs: Operand::Register(Reg::R11),
+                            },
+                        ],
+                    );
+                } else {
+                    instructions.splice(
+                        i..=i,
+                        [
+                            Instruction::Mov {
+                                src: rhs,
+                                dst: Operand::Register(Reg::R10),
+                            },
+                            Instruction::Cmp {
+                                rhs: Operand::Register(Reg::R10),
+                                lhs,
+                            },
+                        ],
+                    );
+                }
 
                 // Ensures the two new instructions are skipped.
                 i += 1;

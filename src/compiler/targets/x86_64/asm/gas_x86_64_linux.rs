@@ -68,6 +68,11 @@ fn emit_asm_function(
     writeln!(writer, "\tpushq\t%rbp\n\tmovq\t%rsp, %rbp")?;
 
     for inst in &f.instructions {
+        if let x86_64::Instruction::Label(label) = inst {
+            writeln!(writer, ".L{label}:")?;
+            continue;
+        }
+
         writeln!(writer, "\t{}", emit_asm_instruction(inst))?;
     }
 
@@ -112,8 +117,18 @@ fn emit_asm_instruction(instruction: &x86_64::Instruction<'_>) -> String {
                 emit_asm_operand(dst, 4, use_high_byte)
             )
         }
+        x86_64::Instruction::Cmp { rhs, lhs } => format!(
+            "cmpl\t{}, {}",
+            emit_asm_operand(rhs, 4, false),
+            emit_asm_operand(lhs, 4, false)
+        ),
         x86_64::Instruction::Idiv(div) => format!("idivl\t{}", emit_asm_operand(div, 4, false)),
         x86_64::Instruction::Cdq => "cdq".into(),
+        x86_64::Instruction::Jmp(label) => format!("jmp\t.L{label}"),
+        x86_64::Instruction::JmpC { code, target } => format!("j{code}\t.L{target}"),
+        x86_64::Instruction::SetC { code, dst } => {
+            format!("set{code}\t{}", emit_asm_operand(dst, 1, false))
+        }
         x86_64::Instruction::StackAllocate(v) => format!("subq\t${v}, %rsp"),
         // Emit the function epilogue:
         //
@@ -126,6 +141,9 @@ fn emit_asm_instruction(instruction: &x86_64::Instruction<'_>) -> String {
         // the stack into `%rip`.
         //
         x86_64::Instruction::Ret => "movq\t%rbp, %rsp\n\tpopq\t%rbp\n\tret".into(),
+        x86_64::Instruction::Label(_) => {
+            panic!("labels should not be emitted to textual assembly in this function")
+        }
     }
 }
 
