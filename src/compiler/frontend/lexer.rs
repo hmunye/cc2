@@ -220,7 +220,6 @@ impl fmt::Debug for TokenType<'_> {
 pub struct Location {
     pub file_path: &'static Path,
     /// Byte range within the source line occupied by this token.
-    #[allow(unused)]
     pub line_span: Range<usize>,
     pub line: usize,
     pub col: usize,

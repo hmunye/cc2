@@ -219,19 +219,46 @@ fn generate_ir_function<'a>(
     f: &'a ast::Function<'_>,
     builder: &mut TACBuilder<'a>,
 ) -> Function<'a> {
-    fn process_statement<'a>(stmt: &'a ast::Statement, builder: &mut TACBuilder<'a>) {
+    fn process_statement<'a>(stmt: &'a ast::Statement<'_>, builder: &mut TACBuilder<'a>) {
         match stmt {
             ast::Statement::Return(expr) => {
                 let val = generate_ir_value(expr, builder);
                 builder.instructions.push(Instruction::Return(val));
             }
+            ast::Statement::Expression(expr) => {
+                let _ = generate_ir_value(expr, builder);
+            }
+            ast::Statement::Empty => {}
         }
     }
 
-    let ident = f.ident.0.as_str();
-    let body = &f.body;
+    fn process_declaration<'a>(decl: &'a ast::Declaration<'_>, builder: &mut TACBuilder<'a>) {
+        let ast::Declaration {
+            ident: (ident, _),
+            init,
+            ..
+        } = decl;
 
-    process_statement(body, builder);
+        if let Some(init) = &init {
+            let val = generate_ir_value(init, builder);
+
+            builder.instructions.push(Instruction::Copy {
+                src: val,
+                dst: Value::Var {
+                    ident: Cow::Borrowed(ident),
+                },
+            });
+        }
+    }
+
+    builder.fn_ident = &f.ident.0;
+
+    for item in &f.body {
+        match item {
+            ast::BlockItem::Stmt(stmt) => process_statement(stmt, builder),
+            ast::BlockItem::Decl(decl) => process_declaration(decl, builder),
+        }
+    }
 
     // _C17_ 5.1.2.2.3
     //
@@ -245,11 +272,12 @@ fn generate_ir_function<'a>(
     // behavior is undefined."
     //
     // Appending `Instruction::Return` handles both cases where the return value
-    // is used by the caller or ignored. This makes the implicit return explicit
-    // in the IR; unreachable code elimination can remove it when enabled.
+    // is used by the caller or ignored.
     builder
         .instructions
         .push(Instruction::Return(Value::Constant(ConstantValue::Int(0))));
+
+    let ident = f.ident.0.as_str();
 
     Function {
         body: mem::take(&mut builder.instructions),
@@ -258,9 +286,12 @@ fn generate_ir_function<'a>(
 }
 
 /// Generates an _IR_ value from an _AST_ expression.
-fn generate_ir_value<'a>(expr: &'a ast::Expression, builder: &mut TACBuilder<'a>) -> Value<'a> {
+fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder<'a>) -> Value<'a> {
     match expr {
         ast::Expression::Constant(v) => Value::Constant(*v),
+        ast::Expression::Var { ident: (ident, _) } => Value::Var {
+            ident: Cow::Borrowed(ident),
+        },
         ast::Expression::Unary { op, expr, .. } => {
             let tmp = builder.new_tmp();
             let src = generate_ir_value(expr, builder);
@@ -377,6 +408,24 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression, builder: &mut TACBuilder<'a>
                     dst
                 }
             }
+        }
+        ast::Expression::Assignment { lvalue, rvalue, .. } => {
+            let ast::Expression::Var { ident: (ident, _) } = &**lvalue else {
+                panic!("lvalue of an expression should be a variable");
+            };
+
+            let dst = Value::Var {
+                ident: Cow::Borrowed(ident),
+            };
+
+            let val = generate_ir_value(rvalue, builder);
+
+            builder.instructions.push(Instruction::Copy {
+                src: val,
+                dst: dst.clone(),
+            });
+
+            dst
         }
     }
 }

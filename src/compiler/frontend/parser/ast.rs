@@ -7,6 +7,7 @@ use std::fmt;
 
 use crate::compiler::frontend::lexer::{OperatorKind, Reserved, Token, TokenType};
 
+use crate::compiler::frontend::parser::semantics::symbol_resolution;
 use crate::compiler::frontend::types::ConstantValue;
 use crate::{Context, Result, fmt_err, fmt_token_err};
 
@@ -28,7 +29,7 @@ impl fmt::Display for AST<'_> {
 pub struct Function<'a> {
     pub ty: Type,
     pub ident: (String, Token<'a>),
-    pub body: Statement,
+    pub body: Vec<BlockItem<'a>>,
 }
 
 impl Function<'_> {
@@ -38,19 +39,68 @@ impl Function<'_> {
 
         writeln!(f, "{pad}{} {:?}({param})", self.ty, self.ident.0)?;
 
-        self.body.fmt_with_indent(f, indent + 2)?;
+        for item in &self.body {
+            item.fmt_with_indent(f, indent + 2)?;
+        }
 
         Ok(())
     }
 }
 
-/// _AST_ statement.
+/// _AST_ block item.
 #[derive(Debug)]
-pub enum Statement {
-    Return(Expression),
+pub enum BlockItem<'a> {
+    Stmt(Statement<'a>),
+    Decl(Declaration<'a>),
 }
 
-impl Statement {
+impl BlockItem<'_> {
+    fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
+        let pad = "  ".repeat(indent);
+
+        match self {
+            BlockItem::Stmt(stmt) => stmt.fmt_with_indent(f, indent),
+            BlockItem::Decl(decl) => {
+                writeln!(f, "{pad}{decl}")
+            }
+        }
+    }
+}
+
+/// _AST_ declaration.
+#[derive(Debug)]
+pub struct Declaration<'a> {
+    pub ty: Type,
+    pub ident: (String, Token<'a>),
+    pub init: Option<Expression<'a>>,
+}
+
+impl Declaration<'_> {
+    #[allow(unused)]
+    fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
+        let pad = "  ".repeat(indent);
+        writeln!(f, "{pad}{self}")
+    }
+}
+
+impl fmt::Display for Declaration<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.init {
+            Some(expr) => write!(f, "{} {:?} = {expr}", self.ty, self.ident.0),
+            None => write!(f, "{} {:?} = <uninit>", self.ty, self.ident.0),
+        }
+    }
+}
+
+/// _AST_ statement.
+#[derive(Debug)]
+pub enum Statement<'a> {
+    Return(Expression<'a>),
+    Expression(Expression<'a>),
+    Empty,
+}
+
+impl Statement<'_> {
     fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
         let pad = "  ".repeat(indent);
 
@@ -58,30 +108,45 @@ impl Statement {
             Statement::Return(expr) => {
                 writeln!(f, "{pad}Return {expr}")
             }
+            Statement::Expression(expr) => {
+                writeln!(f, "{pad}{expr}")
+            }
+            Statement::Empty => {
+                writeln!(f, "{pad}Empty \";\"")
+            }
         }
     }
 }
 
 /// _AST_ expression.
 #[derive(Debug, Clone)]
-pub enum Expression {
+pub enum Expression<'a> {
     Constant(ConstantValue),
+    Var {
+        ident: (String, Token<'a>),
+    },
     Unary {
         op: UnaryOperator,
-        expr: Box<Expression>,
+        expr: Box<Expression<'a>>,
         is_prefix: bool,
     },
     Binary {
         op: BinaryOperator,
-        lhs: Box<Expression>,
-        rhs: Box<Expression>,
+        lhs: Box<Expression<'a>>,
+        rhs: Box<Expression<'a>>,
+    },
+    Assignment {
+        lvalue: Box<Expression<'a>>,
+        rvalue: Box<Expression<'a>>,
+        token: Token<'a>,
     },
 }
 
-impl fmt::Display for Expression {
+impl fmt::Display for Expression<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Expression::Constant(v) => write!(f, "{}({v})", v.ty()),
+            Expression::Var { ident: (ident, _) } => write!(f, "Var({ident:?})"),
             Expression::Unary {
                 op,
                 expr,
@@ -95,6 +160,9 @@ impl fmt::Display for Expression {
             }
             Expression::Binary { op, lhs, rhs, .. } => {
                 write!(f, "{lhs} {op} {rhs}")
+            }
+            Expression::Assignment { lvalue, rvalue, .. } => {
+                write!(f, "{lvalue} = {rvalue}")
             }
         }
     }
@@ -141,6 +209,7 @@ pub enum BinaryOperator {
     OrdLessEq,
     OrdGreater,
     OrdGreaterEq,
+    Assign,
 }
 
 impl BinaryOperator {
@@ -148,6 +217,8 @@ impl BinaryOperator {
     /// tighter binding.
     pub const fn precedence(self) -> u8 {
         match self {
+            // _C17_ 6.5.16 (assignment-expression)
+            BinaryOperator::Assign => 3,
             // _C17_ 6.5.14 (logical-OR-expression)
             BinaryOperator::LogOr => 5,
             // _C17_ 6.5.13 (logical-AND-expression)
@@ -196,6 +267,7 @@ impl fmt::Display for BinaryOperator {
             BinaryOperator::OrdLessEq => "<=",
             BinaryOperator::OrdGreater => ">",
             BinaryOperator::OrdGreaterEq => ">=",
+            BinaryOperator::Assign => "=",
         };
 
         write!(f, "{op}")
@@ -237,7 +309,11 @@ pub fn parse_ast<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: std::iter::Peekable<I>,
 ) -> Result<AST<'a>> {
-    parse_program(ctx, iter)
+    let ast = parse_program(ctx, iter)?;
+
+    let ast = symbol_resolution(ast, ctx)?;
+
+    Ok(ast)
 }
 
 /// Parses an _AST_ program from a `Token` iterator.
@@ -278,7 +354,15 @@ fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
     expect_token(ctx, iter, TokenType::LBrace)?;
 
-    let body = parse_statement(ctx, iter)?;
+    let mut body = vec![];
+
+    while let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        if token.ty == TokenType::RBrace {
+            break;
+        }
+
+        body.push(parse_block_item(ctx, iter)?);
+    }
 
     expect_token(ctx, iter, TokenType::RBrace)?;
 
@@ -286,6 +370,65 @@ fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
         ty,
         ident: (ident, token),
         body,
+    })
+}
+
+/// Parse an _AST_ block item from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ block item.
+fn parse_block_item<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<BlockItem<'a>> {
+    if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        match token.ty {
+            TokenType::Keyword(Reserved::Int) => Ok(BlockItem::Decl(parse_declaration(ctx, iter)?)),
+            _ => Ok(BlockItem::Stmt(parse_statement(ctx, iter)?)),
+        }
+    } else {
+        Err(fmt_err!(
+            ctx.program,
+            "expected '<block_item>' at end of input"
+        ))
+    }
+}
+
+/// Parse an _AST_ declaration from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ declaration.
+fn parse_declaration<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Declaration<'a>> {
+    let ty = parse_type(ctx, iter)?;
+    let (ident, token) = parse_ident(ctx, iter)?;
+
+    let mut init = None;
+
+    if let Some(tok) = iter.peek().map(Result::as_ref).transpose()? {
+        #[allow(clippy::single_match)]
+        match &tok.ty {
+            TokenType::Operator(OperatorKind::Assign) => {
+                // Consume the "=" token.
+                let _ = iter.next();
+                init = Some(parse_expression(ctx, iter, 0)?);
+            }
+            _ => {}
+        }
+    }
+
+    expect_token(ctx, iter, TokenType::Semicolon)?;
+
+    Ok(Declaration {
+        ty,
+        ident: (ident, token),
+        init,
     })
 }
 
@@ -298,7 +441,7 @@ fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
 fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
-) -> Result<Statement> {
+) -> Result<Statement<'a>> {
     if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
         match token.ty {
             TokenType::Keyword(Reserved::Return) => {
@@ -310,7 +453,18 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
                 Ok(Statement::Return(expr))
             }
-            _ => todo!(),
+            TokenType::Semicolon => {
+                // Consume the ";" token.
+                let _ = iter.next();
+
+                Ok(Statement::Empty)
+            }
+            _ => {
+                let expr = parse_expression(ctx, iter, 0)?;
+                expect_token(ctx, iter, TokenType::Semicolon)?;
+
+                Ok(Statement::Expression(expr))
+            }
         }
     } else {
         Err(fmt_err!(
@@ -330,7 +484,7 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
     min_precedence: u8,
-) -> Result<Expression> {
+) -> Result<Expression<'a>> {
     let mut lhs = parse_factor(ctx, iter)?;
     let mut next = iter.peek().map(Result::as_ref).transpose()?;
 
@@ -344,20 +498,35 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
         }
 
         // Consume the peeked token.
-        let _ = iter
+        let token = iter
             .next()
             .expect("next token should be present")
             .expect("next token should be ok");
 
-        // Parse the right-hand side at a higher precedence to enforce
-        // left associativity.
-        let rhs = parse_expression(ctx, iter, op.precedence() + 1)?;
+        match op {
+            BinaryOperator::Assign => {
+                // Parse `rhs` at the same precedence to support
+                // right-associative operators.
+                let rhs = parse_expression(ctx, iter, op.precedence())?;
 
-        lhs = Expression::Binary {
-            op,
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
-        };
+                lhs = Expression::Assignment {
+                    lvalue: Box::new(lhs),
+                    rvalue: Box::new(rhs),
+                    token,
+                };
+            }
+            op => {
+                // Parse the right-hand side at a higher precedence to enforce
+                // left associativity.
+                let rhs = parse_expression(ctx, iter, op.precedence() + 1)?;
+
+                lhs = Expression::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                };
+            }
+        }
 
         next = iter.peek().map(Result::as_ref).transpose()?;
     }
@@ -375,12 +544,15 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
 fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
-) -> Result<Expression> {
+) -> Result<Expression<'a>> {
     if let Some(token) = iter.next() {
         let token = token?;
 
         match token.ty {
             TokenType::Constant(v) => Ok(Expression::Constant(v)),
+            TokenType::Ident(s) => Ok(Expression::Var {
+                ident: (s.to_string(), token),
+            }),
             TokenType::Operator(
                 OperatorKind::BitNot | OperatorKind::Minus | OperatorKind::LogNot,
             ) => {
@@ -576,6 +748,7 @@ const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
         TokenType::Operator(OperatorKind::LessThanEq) => Some(BinaryOperator::OrdLessEq),
         TokenType::Operator(OperatorKind::GreaterThan) => Some(BinaryOperator::OrdGreater),
         TokenType::Operator(OperatorKind::GreaterThanEq) => Some(BinaryOperator::OrdGreaterEq),
+        TokenType::Operator(OperatorKind::Assign) => Some(BinaryOperator::Assign),
         _ => None,
     }
 }

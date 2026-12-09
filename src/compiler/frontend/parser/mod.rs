@@ -4,3 +4,4 @@
 //! unit's abstract representation.
 
 pub mod ast;
+pub mod semantics;
