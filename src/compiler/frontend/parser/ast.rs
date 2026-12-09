@@ -523,11 +523,11 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
     let mut next = iter.peek().map(Result::as_ref).transpose()?;
 
     while let Some(token) = next {
-        let Some(op) = ty_to_binop(&token.ty) else {
+        let Some(binop) = ty_to_binop(&token.ty) else {
             break;
         };
 
-        if op.precedence() < min_precedence {
+        if binop.precedence() < min_precedence {
             break;
         }
 
@@ -537,11 +537,11 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
             .expect("next token should be present")
             .expect("next token should be ok");
 
-        match op {
+        match binop {
             BinaryOperator::Assign => {
                 // Parse `rhs` at the same precedence to support right
                 // associative operators.
-                let rhs = parse_expression(ctx, iter, op.precedence())?;
+                let rhs = parse_expression(ctx, iter, binop.precedence())?;
 
                 lhs = Expression::Assignment {
                     lvalue: Box::new(lhs),
@@ -559,7 +559,7 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
             | BinaryOperator::AssignBitXor
             | BinaryOperator::AssignShiftLeft
             | BinaryOperator::AssignShiftRight => {
-                let op = match op {
+                let op = match binop {
                     BinaryOperator::AssignAdd => BinaryOperator::Add,
                     BinaryOperator::AssignSubtract => BinaryOperator::Subtract,
                     BinaryOperator::AssignMultiply => BinaryOperator::Multiply,
@@ -577,7 +577,7 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
                 // Parse `rhs` at the same precedence to support right
                 // associative operators.
-                let rhs = parse_expression(ctx, iter, op.precedence())?;
+                let rhs = parse_expression(ctx, iter, binop.precedence())?;
 
                 let rhs = Expression::Binary {
                     op,
@@ -591,13 +591,13 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     token,
                 };
             }
-            op => {
+            binop => {
                 // Parse the right-hand side at a higher precedence to enforce
                 // left associativity.
-                let rhs = parse_expression(ctx, iter, op.precedence() + 1)?;
+                let rhs = parse_expression(ctx, iter, binop.precedence() + 1)?;
 
                 lhs = Expression::Binary {
-                    op,
+                    op: binop,
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
                 };
@@ -657,7 +657,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     #[allow(clippy::single_match)]
                     match &tok.ty {
                         TokenType::Operator(OperatorKind::Increment | OperatorKind::Decrement) => {
-                            let op = ty_to_unop(&tok.ty).expect(
+                            let unop = ty_to_unop(&tok.ty).expect(
                                 "expected postfix increment or decrement when parsing factor",
                             );
 
@@ -665,7 +665,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                             let _ = iter.next();
 
                             return Ok(Expression::Unary {
-                                op,
+                                op: unop,
                                 expr: Box::new(Expression::Var {
                                     ident: (s.to_string(), token),
                                 }),
@@ -687,19 +687,19 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 | OperatorKind::Increment
                 | OperatorKind::Decrement,
             ) => {
-                let op = ty_to_unop(&token.ty)
+                let unop = ty_to_unop(&token.ty)
                     .expect("expected prefix unary operator when parsing factor");
 
                 // Recursively parse the operand of the unary operator.
                 let inner = parse_factor(ctx, iter)?;
 
-                if let UnaryOperator::Increment | UnaryOperator::Decrement = op
+                if let UnaryOperator::Increment | UnaryOperator::Decrement = unop
                     && !matches!(inner, Expression::Var { .. })
                 {
                     let tok_str = format!("{token:?}");
                     let line_content = ctx.from_src(token.loc.line_span);
 
-                    let err_msg = if matches!(op, UnaryOperator::Increment) {
+                    let err_msg = if matches!(unop, UnaryOperator::Increment) {
                         "lvalue required as increment operand"
                     } else {
                         "lvalue required as decrement operand"
@@ -717,7 +717,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 }
 
                 Ok(Expression::Unary {
-                    op,
+                    op: unop,
                     expr: Box::new(inner),
                     is_prefix: true,
                 })
@@ -732,7 +732,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     && let TokenType::Operator(OperatorKind::Increment | OperatorKind::Decrement) =
                         tok.ty
                 {
-                    let op = ty_to_unop(&tok.ty).expect(
+                    let unop = ty_to_unop(&tok.ty).expect(
                         "expected postfix increment or decrement when parsing parenthesized expression"
                     );
 
@@ -744,7 +744,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
                     if let Expression::Var { .. } = inner {
                         Ok(Expression::Unary {
-                            op,
+                            op: unop,
                             expr: Box::new(inner),
                             is_prefix: false,
                         })
@@ -752,7 +752,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                         let tok_str = format!("{token:?}");
                         let line_content = ctx.from_src(token.loc.line_span);
 
-                        let err_msg = if matches!(op, UnaryOperator::Increment) {
+                        let err_msg = if matches!(unop, UnaryOperator::Increment) {
                             "lvalue required as increment operand"
                         } else {
                             "lvalue required as decrement operand"
