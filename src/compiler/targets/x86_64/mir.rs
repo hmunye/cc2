@@ -298,7 +298,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                     let op = match op {
                         ast::UnaryOperator::Complement => UnaryOperator::Not,
                         ast::UnaryOperator::Negate => UnaryOperator::Neg,
-                        ast::UnaryOperator::Not => unreachable!(
+                        _ => unreachable!(
                             "unary operators other than complement and negation should not reach this match arm"
                         ),
                     };

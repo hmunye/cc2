@@ -174,6 +174,8 @@ pub enum UnaryOperator {
     Complement,
     Negate,
     Not,
+    Increment,
+    Decrement,
 }
 
 impl fmt::Display for UnaryOperator {
@@ -182,6 +184,8 @@ impl fmt::Display for UnaryOperator {
             UnaryOperator::Complement => "~",
             UnaryOperator::Negate => "-",
             UnaryOperator::Not => "!",
+            UnaryOperator::Increment => "++",
+            UnaryOperator::Decrement => "--",
         };
 
         write!(f, "{op}")
@@ -210,6 +214,16 @@ pub enum BinaryOperator {
     OrdGreater,
     OrdGreaterEq,
     Assign,
+    AssignAdd,
+    AssignSubtract,
+    AssignMultiply,
+    AssignDivide,
+    AssignModulo,
+    AssignBitAnd,
+    AssignBitOr,
+    AssignBitXor,
+    AssignShiftLeft,
+    AssignShiftRight,
 }
 
 impl BinaryOperator {
@@ -218,7 +232,17 @@ impl BinaryOperator {
     pub const fn precedence(self) -> u8 {
         match self {
             // _C17_ 6.5.16 (assignment-expression)
-            BinaryOperator::Assign => 3,
+            BinaryOperator::Assign
+            | BinaryOperator::AssignAdd
+            | BinaryOperator::AssignSubtract
+            | BinaryOperator::AssignMultiply
+            | BinaryOperator::AssignDivide
+            | BinaryOperator::AssignModulo
+            | BinaryOperator::AssignBitAnd
+            | BinaryOperator::AssignBitOr
+            | BinaryOperator::AssignBitXor
+            | BinaryOperator::AssignShiftLeft
+            | BinaryOperator::AssignShiftRight => 3,
             // _C17_ 6.5.14 (logical-OR-expression)
             BinaryOperator::LogOr => 5,
             // _C17_ 6.5.13 (logical-AND-expression)
@@ -268,6 +292,16 @@ impl fmt::Display for BinaryOperator {
             BinaryOperator::OrdGreater => ">",
             BinaryOperator::OrdGreaterEq => ">=",
             BinaryOperator::Assign => "=",
+            BinaryOperator::AssignAdd => "+=",
+            BinaryOperator::AssignSubtract => "-=",
+            BinaryOperator::AssignMultiply => "*=",
+            BinaryOperator::AssignDivide => "/=",
+            BinaryOperator::AssignModulo => "%=",
+            BinaryOperator::AssignBitAnd => "&=",
+            BinaryOperator::AssignBitOr => "|=",
+            BinaryOperator::AssignBitXor => "^=",
+            BinaryOperator::AssignShiftLeft => "<<=",
+            BinaryOperator::AssignShiftRight => ">>=",
         };
 
         write!(f, "{op}")
@@ -505,9 +539,51 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
         match op {
             BinaryOperator::Assign => {
-                // Parse `rhs` at the same precedence to support
-                // right-associative operators.
+                // Parse `rhs` at the same precedence to support right
+                // associative operators.
                 let rhs = parse_expression(ctx, iter, op.precedence())?;
+
+                lhs = Expression::Assignment {
+                    lvalue: Box::new(lhs),
+                    rvalue: Box::new(rhs),
+                    token,
+                };
+            }
+            BinaryOperator::AssignAdd
+            | BinaryOperator::AssignSubtract
+            | BinaryOperator::AssignMultiply
+            | BinaryOperator::AssignDivide
+            | BinaryOperator::AssignModulo
+            | BinaryOperator::AssignBitAnd
+            | BinaryOperator::AssignBitOr
+            | BinaryOperator::AssignBitXor
+            | BinaryOperator::AssignShiftLeft
+            | BinaryOperator::AssignShiftRight => {
+                let op = match op {
+                    BinaryOperator::AssignAdd => BinaryOperator::Add,
+                    BinaryOperator::AssignSubtract => BinaryOperator::Subtract,
+                    BinaryOperator::AssignMultiply => BinaryOperator::Multiply,
+                    BinaryOperator::AssignDivide => BinaryOperator::Divide,
+                    BinaryOperator::AssignModulo => BinaryOperator::Modulo,
+                    BinaryOperator::AssignBitAnd => BinaryOperator::BitAnd,
+                    BinaryOperator::AssignBitOr => BinaryOperator::BitOr,
+                    BinaryOperator::AssignBitXor => BinaryOperator::BitXor,
+                    BinaryOperator::AssignShiftLeft => BinaryOperator::ShiftLeft,
+                    BinaryOperator::AssignShiftRight => BinaryOperator::ShiftRight,
+                    _ => unreachable!(
+                        "non-assignment expression operators should not reach this match arm"
+                    ),
+                };
+
+                // Parse `rhs` at the same precedence to support right
+                // associative operators.
+                let rhs = parse_expression(ctx, iter, op.precedence())?;
+
+                let rhs = Expression::Binary {
+                    op,
+                    lhs: Box::new(lhs.clone()),
+                    rhs: Box::new(rhs),
+                };
 
                 lhs = Expression::Assignment {
                     lvalue: Box::new(lhs),
@@ -549,21 +625,99 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
         let token = token?;
 
         match token.ty {
-            TokenType::Constant(v) => Ok(Expression::Constant(v)),
-            TokenType::Ident(s) => Ok(Expression::Var {
-                ident: (s.to_string(), token),
-            }),
+            TokenType::Constant(v) => {
+                if let Some(tok) = iter.peek().map(Result::as_ref).transpose()?
+                    && let TokenType::Operator(OperatorKind::Increment | OperatorKind::Decrement) =
+                        tok.ty
+                {
+                    let tok_str = format!("{tok:?}");
+                    let line_content = ctx.from_src(tok.loc.line_span);
+
+                    let err_msg = if tok.ty == TokenType::Operator(OperatorKind::Increment) {
+                        "lvalue required as increment operand"
+                    } else {
+                        "lvalue required as decrement operand"
+                    };
+
+                    Err(fmt_token_err!(
+                        tok.loc.file_path.display(),
+                        tok.loc.line,
+                        tok.loc.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "{err_msg}"
+                    ))
+                } else {
+                    Ok(Expression::Constant(v))
+                }
+            }
+            TokenType::Ident(s) => {
+                if let Some(tok) = iter.peek().map(Result::as_ref).transpose()? {
+                    #[allow(clippy::single_match)]
+                    match &tok.ty {
+                        TokenType::Operator(OperatorKind::Increment | OperatorKind::Decrement) => {
+                            let op = ty_to_unop(&tok.ty).expect(
+                                "expected postfix increment or decrement when parsing factor",
+                            );
+
+                            // Consume the postfix increment/decrement operator.
+                            let _ = iter.next();
+
+                            return Ok(Expression::Unary {
+                                op,
+                                expr: Box::new(Expression::Var {
+                                    ident: (s.to_string(), token),
+                                }),
+                                is_prefix: false,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+
+                Ok(Expression::Var {
+                    ident: (s.to_string(), token),
+                })
+            }
             TokenType::Operator(
-                OperatorKind::BitNot | OperatorKind::Minus | OperatorKind::LogNot,
+                OperatorKind::BitNot
+                | OperatorKind::Minus
+                | OperatorKind::LogNot
+                | OperatorKind::Increment
+                | OperatorKind::Decrement,
             ) => {
-                let unop = ty_to_unop(&token.ty)
+                let op = ty_to_unop(&token.ty)
                     .expect("expected prefix unary operator when parsing factor");
 
                 // Recursively parse the operand of the unary operator.
                 let inner = parse_factor(ctx, iter)?;
 
+                if let UnaryOperator::Increment | UnaryOperator::Decrement = op
+                    && !matches!(inner, Expression::Var { .. })
+                {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.loc.line_span);
+
+                    let err_msg = if matches!(op, UnaryOperator::Increment) {
+                        "lvalue required as increment operand"
+                    } else {
+                        "lvalue required as decrement operand"
+                    };
+
+                    return Err(fmt_token_err!(
+                        token.loc.file_path.display(),
+                        token.loc.line,
+                        token.loc.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "{err_msg}"
+                    ));
+                }
+
                 Ok(Expression::Unary {
-                    op: unop,
+                    op,
                     expr: Box::new(inner),
                     is_prefix: true,
                 })
@@ -574,7 +728,49 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
                 expect_token(ctx, iter, TokenType::RParen)?;
 
-                Ok(inner)
+                if let Some(tok) = iter.peek().map(Result::as_ref).transpose()?
+                    && let TokenType::Operator(OperatorKind::Increment | OperatorKind::Decrement) =
+                        tok.ty
+                {
+                    let op = ty_to_unop(&tok.ty).expect(
+                        "expected postfix increment or decrement when parsing parenthesized expression"
+                    );
+
+                    // Consume the postfix increment/decrement operator.
+                    let token = iter
+                        .next()
+                        .expect("next token should be present")
+                        .expect("next token should be ok");
+
+                    if let Expression::Var { .. } = inner {
+                        Ok(Expression::Unary {
+                            op,
+                            expr: Box::new(inner),
+                            is_prefix: false,
+                        })
+                    } else {
+                        let tok_str = format!("{token:?}");
+                        let line_content = ctx.from_src(token.loc.line_span);
+
+                        let err_msg = if matches!(op, UnaryOperator::Increment) {
+                            "lvalue required as increment operand"
+                        } else {
+                            "lvalue required as decrement operand"
+                        };
+
+                        Err(fmt_token_err!(
+                            token.loc.file_path.display(),
+                            token.loc.line,
+                            token.loc.col,
+                            tok_str,
+                            tok_str.len() - 1,
+                            line_content,
+                            "{err_msg}"
+                        ))
+                    }
+                } else {
+                    Ok(inner)
+                }
             }
             t => {
                 let tok_str = format!("{t:?}");
@@ -722,6 +918,8 @@ const fn ty_to_unop(ty: &TokenType<'_>) -> Option<UnaryOperator> {
         TokenType::Operator(OperatorKind::BitNot) => Some(UnaryOperator::Complement),
         TokenType::Operator(OperatorKind::Minus) => Some(UnaryOperator::Negate),
         TokenType::Operator(OperatorKind::LogNot) => Some(UnaryOperator::Not),
+        TokenType::Operator(OperatorKind::Increment) => Some(UnaryOperator::Increment),
+        TokenType::Operator(OperatorKind::Decrement) => Some(UnaryOperator::Decrement),
         _ => None,
     }
 }
@@ -749,6 +947,18 @@ const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
         TokenType::Operator(OperatorKind::GreaterThan) => Some(BinaryOperator::OrdGreater),
         TokenType::Operator(OperatorKind::GreaterThanEq) => Some(BinaryOperator::OrdGreaterEq),
         TokenType::Operator(OperatorKind::Assign) => Some(BinaryOperator::Assign),
+        TokenType::Operator(OperatorKind::AssignPlus) => Some(BinaryOperator::AssignAdd),
+        TokenType::Operator(OperatorKind::AssignMinus) => Some(BinaryOperator::AssignSubtract),
+        TokenType::Operator(OperatorKind::AssignAsterisk) => Some(BinaryOperator::AssignMultiply),
+        TokenType::Operator(OperatorKind::AssignDivision) => Some(BinaryOperator::AssignDivide),
+        TokenType::Operator(OperatorKind::AssignRemainder) => Some(BinaryOperator::AssignModulo),
+        TokenType::Operator(OperatorKind::AssignAmpersand) => Some(BinaryOperator::AssignBitAnd),
+        TokenType::Operator(OperatorKind::AssignBitOr) => Some(BinaryOperator::AssignBitOr),
+        TokenType::Operator(OperatorKind::AssignBitXor) => Some(BinaryOperator::AssignBitXor),
+        TokenType::Operator(OperatorKind::AssignShiftLeft) => Some(BinaryOperator::AssignShiftLeft),
+        TokenType::Operator(OperatorKind::AssignShiftRight) => {
+            Some(BinaryOperator::AssignShiftRight)
+        }
         _ => None,
     }
 }
