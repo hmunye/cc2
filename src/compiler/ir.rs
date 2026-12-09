@@ -292,7 +292,11 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
         ast::Expression::Var { ident: (ident, _) } => Value::Var {
             ident: Cow::Borrowed(ident),
         },
-        ast::Expression::Unary { op, expr, .. } => {
+        ast::Expression::Unary {
+            op,
+            expr,
+            is_prefix,
+        } => {
             let tmp = builder.new_tmp();
             let src = generate_ir_value(expr, builder);
 
@@ -300,11 +304,66 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                 ident: Cow::Owned(tmp),
             };
 
-            builder.instructions.push(Instruction::Unary {
-                op: *op,
-                src,
-                dst: dst.clone(),
-            });
+            match op {
+                UnaryOperator::Increment | UnaryOperator::Decrement => {
+                    debug_assert!(matches!(src, Value::Var { .. }));
+
+                    let op = match op {
+                        UnaryOperator::Increment => BinaryOperator::Add,
+                        UnaryOperator::Decrement => BinaryOperator::Subtract,
+                        _ => unreachable!(
+                            "only increment/decrement unary operators should reach this match arm"
+                        ),
+                    };
+
+                    let tmp = builder.new_tmp();
+                    let tmp = Value::Var {
+                        ident: Cow::Owned(tmp),
+                    };
+
+                    if *is_prefix {
+                        builder.instructions.extend([
+                            Instruction::Binary {
+                                op,
+                                lhs: src.clone(),
+                                rhs: Value::Constant(ConstantValue::Int(1)),
+                                dst: tmp.clone(),
+                            },
+                            Instruction::Copy {
+                                src: tmp,
+                                dst: src.clone(),
+                            },
+                            // Updated value of `src` is moved to `dst`.
+                            Instruction::Copy {
+                                src,
+                                dst: dst.clone(),
+                            },
+                        ]);
+                    } else {
+                        builder.instructions.extend([
+                            Instruction::Binary {
+                                op,
+                                lhs: src.clone(),
+                                rhs: Value::Constant(ConstantValue::Int(1)),
+                                dst: tmp.clone(),
+                            },
+                            // Previous value of `src` is moved to `dst`.
+                            Instruction::Copy {
+                                src: src.clone(),
+                                dst: dst.clone(),
+                            },
+                            Instruction::Copy { src: tmp, dst: src },
+                        ]);
+                    }
+                }
+                op => {
+                    builder.instructions.push(Instruction::Unary {
+                        op: *op,
+                        src,
+                        dst: dst.clone(),
+                    });
+                }
+            }
 
             dst
         }

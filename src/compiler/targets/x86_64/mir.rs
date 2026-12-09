@@ -299,7 +299,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                         ast::UnaryOperator::Complement => UnaryOperator::Not,
                         ast::UnaryOperator::Negate => UnaryOperator::Neg,
                         _ => unreachable!(
-                            "unary operators other than complement and negation should not reach this match arm"
+                            "increment/decrement should already be lowered to an add/sub instruction"
                         ),
                     };
 
