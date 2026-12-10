@@ -135,6 +135,20 @@ fn resolve_statement(
         Statement::Return(expr) | Statement::Expression(expr) => {
             resolve_expression(expr, ctx, resolver)
         }
+        Statement::If {
+            cond,
+            then,
+            opt_else,
+        } => {
+            resolve_expression(cond, ctx, resolver)?;
+            resolve_statement(then, ctx, resolver)?;
+
+            if let Some(stmt) = opt_else {
+                resolve_statement(stmt, ctx, resolver)?;
+            }
+
+            Ok(())
+        }
         Statement::Empty => Ok(()),
     }
 }
@@ -231,6 +245,15 @@ fn resolve_expression(
                     "lvalue required as left operand of assignment"
                 ))
             }
+        }
+        Expression::Conditional {
+            cond,
+            second,
+            third,
+        } => {
+            resolve_expression(cond, ctx, resolver)?;
+            resolve_expression(second, ctx, resolver)?;
+            resolve_expression(third, ctx, resolver)
         }
         Expression::Constant(_) => Ok(()),
     }

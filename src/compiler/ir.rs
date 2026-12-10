@@ -229,6 +229,7 @@ fn generate_ir_function<'a>(
                 let _ = generate_ir_value(expr, builder);
             }
             ast::Statement::Empty => {}
+            _ => todo!(),
         }
     }
 
@@ -486,5 +487,6 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
 
             dst
         }
+        _ => todo!(),
     }
 }

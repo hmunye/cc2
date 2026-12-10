@@ -97,6 +97,11 @@ impl fmt::Display for Declaration<'_> {
 pub enum Statement<'a> {
     Return(Expression<'a>),
     Expression(Expression<'a>),
+    If {
+        cond: Expression<'a>,
+        then: Box<Statement<'a>>,
+        opt_else: Option<Box<Statement<'a>>>,
+    },
     Empty,
 }
 
@@ -110,6 +115,22 @@ impl Statement<'_> {
             }
             Statement::Expression(expr) => {
                 writeln!(f, "{pad}{expr}")
+            }
+            Statement::If {
+                cond,
+                then,
+                opt_else,
+            } => {
+                writeln!(f, "{pad}If ({cond})")?;
+                writeln!(f, "{pad}Then:")?;
+                then.fmt_with_indent(f, indent + 2)?;
+
+                if let Some(stmt) = opt_else {
+                    writeln!(f, "{pad}Else:")?;
+                    stmt.fmt_with_indent(f, indent + 2)?;
+                }
+
+                Ok(())
             }
             Statement::Empty => {
                 writeln!(f, "{pad}Empty \";\"")
@@ -140,6 +161,11 @@ pub enum Expression<'a> {
         rvalue: Box<Expression<'a>>,
         token: Token<'a>,
     },
+    Conditional {
+        cond: Box<Expression<'a>>,
+        second: Box<Expression<'a>>,
+        third: Box<Expression<'a>>,
+    },
 }
 
 impl fmt::Display for Expression<'_> {
@@ -163,6 +189,13 @@ impl fmt::Display for Expression<'_> {
             }
             Expression::Assignment { lvalue, rvalue, .. } => {
                 write!(f, "{lvalue} = {rvalue}")
+            }
+            Expression::Conditional {
+                cond,
+                second,
+                third,
+            } => {
+                write!(f, "{cond} ? {second} : {third}")
             }
         }
     }
@@ -224,6 +257,8 @@ pub enum BinaryOperator {
     AssignBitXor,
     AssignShiftLeft,
     AssignShiftRight,
+    // NOTE: Parsed as a binary operator but not evaluated as one.
+    Conditional,
 }
 
 impl BinaryOperator {
@@ -243,6 +278,8 @@ impl BinaryOperator {
             | BinaryOperator::AssignBitXor
             | BinaryOperator::AssignShiftLeft
             | BinaryOperator::AssignShiftRight => 3,
+            // _C17_ 6.5.15 (conditional-expression)
+            BinaryOperator::Conditional => 4,
             // _C17_ 6.5.14 (logical-OR-expression)
             BinaryOperator::LogOr => 5,
             // _C17_ 6.5.13 (logical-AND-expression)
@@ -302,6 +339,7 @@ impl fmt::Display for BinaryOperator {
             BinaryOperator::AssignBitXor => "^=",
             BinaryOperator::AssignShiftLeft => "<<=",
             BinaryOperator::AssignShiftRight => ">>=",
+            BinaryOperator::Conditional => "?",
         };
 
         write!(f, "{op}")
@@ -487,6 +525,33 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
                 Ok(Statement::Return(expr))
             }
+            TokenType::Keyword(Reserved::If) => {
+                // Consume the "if" token.
+                let _ = iter.next();
+
+                expect_token(ctx, iter, TokenType::LParen)?;
+                let expr = parse_expression(ctx, iter, 0)?;
+                expect_token(ctx, iter, TokenType::RParen)?;
+
+                let stmt = parse_statement(ctx, iter)?;
+
+                let opt_else = if let Some(token) = iter.peek().map(Result::as_ref).transpose()?
+                    && let TokenType::Keyword(kw) = token.ty
+                    && matches!(kw, Reserved::Else)
+                {
+                    // Consume the "else" token.
+                    let _ = iter.next();
+                    Some(Box::new(parse_statement(ctx, iter)?))
+                } else {
+                    None
+                };
+
+                Ok(Statement::If {
+                    cond: expr,
+                    then: Box::new(stmt),
+                    opt_else,
+                })
+            }
             TokenType::Semicolon => {
                 // Consume the ";" token.
                 let _ = iter.next();
@@ -589,6 +654,21 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     lvalue: Box::new(lhs),
                     rvalue: Box::new(rhs),
                     token,
+                };
+            }
+            BinaryOperator::Conditional => {
+                let second = parse_expression(ctx, iter, 0)?;
+
+                expect_token(ctx, iter, TokenType::Colon)?;
+
+                // Parse `rhs` at the same precedence to support right
+                // associative operators.
+                let third = parse_expression(ctx, iter, binop.precedence())?;
+
+                lhs = Expression::Conditional {
+                    cond: Box::new(lhs),
+                    second: Box::new(second),
+                    third: Box::new(third),
                 };
             }
             binop => {
@@ -959,6 +1039,7 @@ const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
         TokenType::Operator(OperatorKind::AssignShiftRight) => {
             Some(BinaryOperator::AssignShiftRight)
         }
+        TokenType::Question => Some(BinaryOperator::Conditional),
         _ => None,
     }
 }
