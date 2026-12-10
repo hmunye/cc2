@@ -228,8 +228,42 @@ fn generate_ir_function<'a>(
             ast::Statement::Expression(expr) => {
                 let _ = generate_ir_value(expr, builder);
             }
+            ast::Statement::If {
+                cond,
+                then,
+                opt_else,
+            } => {
+                let cond = generate_ir_value(cond, builder);
+                let e_lbl = builder.new_label("if.end");
+
+                if let Some(stmt) = opt_else {
+                    let else_lbl = builder.new_label("else.end");
+
+                    builder.instructions.push(Instruction::JumpIfZero {
+                        cond,
+                        target: else_lbl.clone(),
+                    });
+
+                    process_statement(then, builder);
+
+                    builder.instructions.extend([
+                        Instruction::Jump(e_lbl.clone()),
+                        Instruction::Label(else_lbl),
+                    ]);
+
+                    process_statement(stmt, builder);
+                } else {
+                    builder.instructions.push(Instruction::JumpIfZero {
+                        cond,
+                        target: e_lbl.clone(),
+                    });
+
+                    process_statement(then, builder);
+                }
+
+                builder.instructions.push(Instruction::Label(e_lbl));
+            }
             ast::Statement::Empty => {}
-            _ => todo!(),
         }
     }
 
@@ -487,6 +521,47 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
 
             dst
         }
-        _ => todo!(),
+        ast::Expression::Conditional {
+            cond,
+            second,
+            third,
+        } => {
+            let tmp = builder.new_tmp();
+
+            let dst = Value::Var {
+                ident: Cow::Owned(tmp),
+            };
+
+            let e_lbl = builder.new_label("cond.end");
+            let rhs_lbl = builder.new_label("cond.false");
+
+            let cond = generate_ir_value(cond, builder);
+
+            builder.instructions.push(Instruction::JumpIfZero {
+                cond,
+                target: rhs_lbl.clone(),
+            });
+
+            let second = generate_ir_value(second, builder);
+            builder.instructions.push(Instruction::Copy {
+                src: second,
+                dst: dst.clone(),
+            });
+
+            builder.instructions.extend([
+                Instruction::Jump(e_lbl.clone()),
+                Instruction::Label(rhs_lbl),
+            ]);
+
+            let third = generate_ir_value(third, builder);
+            builder.instructions.push(Instruction::Copy {
+                src: third,
+                dst: dst.clone(),
+            });
+
+            builder.instructions.push(Instruction::Label(e_lbl));
+
+            dst
+        }
     }
 }
