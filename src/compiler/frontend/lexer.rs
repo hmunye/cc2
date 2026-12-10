@@ -16,6 +16,8 @@ pub enum Reserved {
     Int,
     Void,
     Return,
+    If,
+    Else,
 }
 
 impl Reserved {
@@ -24,6 +26,8 @@ impl Reserved {
             Reserved::Int => "int",
             Reserved::Void => "void",
             Reserved::Return => "return",
+            Reserved::If => "if",
+            Reserved::Else => "else",
         }
     }
 
@@ -32,6 +36,8 @@ impl Reserved {
             "int" => Some(Reserved::Int),
             "void" => Some(Reserved::Void),
             "return" => Some(Reserved::Return),
+            "if" => Some(Reserved::If),
+            "else" => Some(Reserved::Else),
             _ => None,
         }
     }
@@ -221,6 +227,10 @@ pub enum TokenType<'a> {
     RBrace,
     /// Statement terminator (`;`).
     Semicolon,
+    /// Question mark (`?`).
+    Question,
+    /// Colon (`:`).
+    Colon,
 }
 
 impl fmt::Display for TokenType<'_> {
@@ -235,6 +245,8 @@ impl fmt::Display for TokenType<'_> {
             TokenType::LBrace => write!(f, "'{{'"),
             TokenType::RBrace => write!(f, "'}}'"),
             TokenType::Semicolon => write!(f, "';'"),
+            TokenType::Question => write!(f, "'?'"),
+            TokenType::Colon => write!(f, "':'"),
         }
     }
 }
@@ -251,6 +263,8 @@ impl fmt::Debug for TokenType<'_> {
             TokenType::LBrace => write!(f, "{{"),
             TokenType::RBrace => write!(f, "}}"),
             TokenType::Semicolon => write!(f, ";"),
+            TokenType::Question => write!(f, "?"),
+            TokenType::Colon => write!(f, ":"),
         }
     }
 }
@@ -849,6 +863,22 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::Semicolon,
+                        loc: self.token_location(col),
+                    }));
+                }
+                b'?' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Question,
+                        loc: self.token_location(col),
+                    }));
+                }
+                b':' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Colon,
                         loc: self.token_location(col),
                     }));
                 }
