@@ -18,6 +18,7 @@ pub enum Reserved {
     Return,
     If,
     Else,
+    Goto,
 }
 
 impl Reserved {
@@ -28,6 +29,7 @@ impl Reserved {
             Reserved::Return => "return",
             Reserved::If => "if",
             Reserved::Else => "else",
+            Reserved::Goto => "goto",
         }
     }
 
@@ -38,6 +40,7 @@ impl Reserved {
             "return" => Some(Reserved::Return),
             "if" => Some(Reserved::If),
             "else" => Some(Reserved::Else),
+            "goto" => Some(Reserved::Goto),
             _ => None,
         }
     }

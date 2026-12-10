@@ -7,7 +7,7 @@ use std::fmt;
 
 use crate::compiler::frontend::lexer::{OperatorKind, Reserved, Token, TokenType};
 
-use crate::compiler::frontend::parser::semantics::symbol_resolution;
+use crate::compiler::frontend::parser::semantics::{label_resolution, symbol_resolution};
 use crate::compiler::frontend::types::ConstantValue;
 use crate::{Context, Result, fmt_err, fmt_token_err};
 
@@ -102,6 +102,17 @@ pub enum Statement<'a> {
         then: Box<Statement<'a>>,
         opt_else: Option<Box<Statement<'a>>>,
     },
+    Labeled {
+        label: String,
+        stmt: Box<Statement<'a>>,
+        /// `label` identifier token.
+        token: Token<'a>,
+    },
+    Goto {
+        target: String,
+        /// `goto` keyword token.
+        token: Token<'a>,
+    },
     Empty,
 }
 
@@ -131,6 +142,13 @@ impl Statement<'_> {
                 }
 
                 Ok(())
+            }
+            Statement::Labeled { label, stmt, .. } => {
+                writeln!(f, "{pad}Label {label:?}:")?;
+                stmt.fmt_with_indent(f, indent + 2)
+            }
+            Statement::Goto { target, .. } => {
+                writeln!(f, "{pad}Goto {target:?}")
             }
             Statement::Empty => {
                 writeln!(f, "{pad}Empty \";\"")
@@ -381,9 +399,10 @@ pub fn parse_ast<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: std::iter::Peekable<I>,
 ) -> Result<AST<'a>> {
-    let ast = parse_program(ctx, iter)?;
+    let mut ast = parse_program(ctx, iter)?;
 
-    let ast = symbol_resolution(ast, ctx)?;
+    symbol_resolution(&mut ast, ctx)?;
+    label_resolution(&mut ast, ctx)?;
 
     Ok(ast)
 }
@@ -552,6 +571,19 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     opt_else,
                 })
             }
+            TokenType::Keyword(Reserved::Goto) => {
+                // Consume the "goto" token.
+                let token = iter
+                    .next()
+                    .expect("next token should be present")
+                    .expect("next token should be ok");
+
+                let (target, _) = parse_ident(ctx, iter)?;
+
+                expect_token(ctx, iter, TokenType::Semicolon)?;
+
+                Ok(Statement::Goto { target, token })
+            }
             TokenType::Semicolon => {
                 // Consume the ";" token.
                 let _ = iter.next();
@@ -560,9 +592,44 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
             }
             _ => {
                 let expr = parse_expression(ctx, iter, 0)?;
-                expect_token(ctx, iter, TokenType::Semicolon)?;
 
-                Ok(Statement::Expression(expr))
+                // Check if the expression is followed by a colon, indicating a
+                // labeled statement.
+                if let Some(token) = iter.peek().map(Result::as_ref).transpose()?
+                    && token.ty == TokenType::Colon
+                {
+                    if let Expression::Var {
+                        ident: (ident, token),
+                    } = expr
+                    {
+                        // Consume the ":" token.
+                        let _ = iter.next();
+
+                        let stmt = parse_statement(ctx, iter)?;
+
+                        Ok(Statement::Labeled {
+                            label: ident,
+                            token,
+                            stmt: Box::new(stmt),
+                        })
+                    } else {
+                        let tok_str = format!("{token:?}");
+                        let line_content = ctx.from_src(token.loc.line_span);
+
+                        Err(fmt_token_err!(
+                            token.loc.file_path.display(),
+                            token.loc.line,
+                            token.loc.col,
+                            tok_str,
+                            tok_str.len() - 1,
+                            line_content,
+                            "expected ';' before '{tok_str}' token"
+                        ))
+                    }
+                } else {
+                    expect_token(ctx, iter, TokenType::Semicolon)?;
+                    Ok(Statement::Expression(expr))
+                }
             }
         }
     } else {

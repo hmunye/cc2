@@ -94,17 +94,17 @@ impl SymbolResolver {
 }
 
 /// Performs semantic analysis on an _AST_, resolving symbols and validating
-/// declarations and definitions.
+/// declarations/definitions within each function scope.
 ///
 /// # Errors
 ///
 /// Returns an error if the _AST_ contains semantic violations.
-pub fn symbol_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'a>> {
+pub fn symbol_resolution(ast: &mut AST<'_>, ctx: &Context<'_>) -> Result<()> {
     let mut resolver = SymbolResolver::default();
 
     resolve_function(&mut ast.program, ctx, &mut resolver)?;
 
-    Ok(ast)
+    Ok(())
 }
 
 fn resolve_function(
@@ -149,7 +149,9 @@ fn resolve_statement(
 
             Ok(())
         }
-        Statement::Empty => Ok(()),
+
+        Statement::Labeled { stmt, .. } => resolve_statement(stmt, ctx, resolver),
+        Statement::Goto { .. } | Statement::Empty => Ok(()),
     }
 }
 
