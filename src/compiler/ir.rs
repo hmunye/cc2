@@ -391,8 +391,59 @@ fn generate_ir_function<'a>(
                     Instruction::Label(break_label),
                 ]);
             }
+            ast::Statement::Switch {
+                cond,
+                stmt,
+                cases,
+                default_label,
+                switch_label,
+            } => {
+                let lhs = generate_ir_value(cond, builder);
+
+                // Generate dispatch instructions only when the switch has at
+                // least one `case` or `default` label.
+                if !cases.is_empty() || default_label.is_some() {
+                    let break_label = format!("break_{switch_label}");
+
+                    for case in cases {
+                        let tmp = builder.new_tmp();
+
+                        let dst = Value::Var {
+                            ident: Cow::Owned(tmp),
+                        };
+
+                        let rhs = generate_ir_value(&case.expr, builder);
+
+                        builder.instructions.extend([
+                            Instruction::Binary {
+                                op: BinaryOperator::Eq,
+                                lhs: lhs.clone(),
+                                rhs,
+                                dst: dst.clone(),
+                            },
+                            Instruction::JumpIfNotZero {
+                                cond: dst,
+                                target: case.label.clone(),
+                            },
+                        ]);
+                    }
+
+                    if let Some(default_label) = default_label {
+                        builder
+                            .instructions
+                            .push(Instruction::Jump(default_label.clone()));
+                    } else {
+                        builder
+                            .instructions
+                            .push(Instruction::Jump(break_label.clone()));
+                    }
+
+                    process_statement(stmt, builder);
+
+                    builder.instructions.push(Instruction::Label(break_label));
+                }
+            }
             ast::Statement::Empty => {}
-            ast::Statement::Switch { .. } => todo!(),
         }
     }
 
