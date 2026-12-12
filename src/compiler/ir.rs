@@ -219,6 +219,15 @@ fn generate_ir_function<'a>(
     f: &'a ast::Function<'_>,
     builder: &mut TACBuilder<'a>,
 ) -> Function<'a> {
+    fn process_block<'a>(block: &'a ast::Block<'_>, builder: &mut TACBuilder<'a>) {
+        for item in &block.items {
+            match item {
+                ast::BlockItem::Stmt(stmt) => process_statement(stmt, builder),
+                ast::BlockItem::Decl(decl) => process_declaration(decl, builder),
+            }
+        }
+    }
+
     fn process_statement<'a>(stmt: &'a ast::Statement<'_>, builder: &mut TACBuilder<'a>) {
         match stmt {
             ast::Statement::Return(expr) => {
@@ -271,6 +280,7 @@ fn generate_ir_function<'a>(
                 process_statement(stmt, builder);
             }
             ast::Statement::Empty => {}
+            ast::Statement::Compound(_) => todo!(),
         }
     }
 
@@ -295,12 +305,7 @@ fn generate_ir_function<'a>(
 
     builder.fn_ident = &f.ident.0;
 
-    for item in &f.body {
-        match item {
-            ast::BlockItem::Stmt(stmt) => process_statement(stmt, builder),
-            ast::BlockItem::Decl(decl) => process_declaration(decl, builder),
-        }
-    }
+    process_block(&f.body, builder);
 
     // _C17_ 5.1.2.2.3
     //

@@ -29,7 +29,7 @@ impl fmt::Display for AST<'_> {
 pub struct Function<'a> {
     pub ty: Type,
     pub ident: (String, Token<'a>),
-    pub body: Vec<BlockItem<'a>>,
+    pub body: Block<'a>,
 }
 
 impl Function<'_> {
@@ -39,11 +39,27 @@ impl Function<'_> {
 
         writeln!(f, "{pad}{} {:?}({param})", self.ty, self.ident.0)?;
 
-        for item in &self.body {
+        self.body.fmt_with_indent(f, indent + 2)
+    }
+}
+
+/// _AST_ block.
+#[derive(Debug)]
+pub struct Block<'a> {
+    pub items: Vec<BlockItem<'a>>,
+}
+
+impl Block<'_> {
+    fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
+        let pad = "  ".repeat(indent);
+
+        writeln!(f, "{pad}Block: {{")?;
+
+        for item in &self.items {
             item.fmt_with_indent(f, indent + 2)?;
         }
 
-        Ok(())
+        writeln!(f, "{pad}}}")
     }
 }
 
@@ -102,6 +118,7 @@ pub enum Statement<'a> {
         then: Box<Statement<'a>>,
         opt_else: Option<Box<Statement<'a>>>,
     },
+    Compound(Block<'a>),
     Labeled {
         label: String,
         stmt: Box<Statement<'a>>,
@@ -143,6 +160,7 @@ impl Statement<'_> {
 
                 Ok(())
             }
+            Statement::Compound(block) => block.fmt_with_indent(f, indent),
             Statement::Labeled { label, stmt, .. } => {
                 writeln!(f, "{pad}Label {label:?}:")?;
                 stmt.fmt_with_indent(f, indent + 2)
@@ -399,10 +417,10 @@ pub fn parse_ast<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: std::iter::Peekable<I>,
 ) -> Result<AST<'a>> {
-    let mut ast = parse_program(ctx, iter)?;
+    let ast = parse_program(ctx, iter)?;
 
-    symbol_resolution(&mut ast, ctx)?;
-    label_resolution(&mut ast, ctx)?;
+    let ast = symbol_resolution(ast, ctx)?;
+    let ast = label_resolution(ast, ctx)?;
 
     Ok(ast)
 }
@@ -443,25 +461,40 @@ fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
     expect_token(ctx, iter, TokenType::Keyword(Reserved::Void))?;
     expect_token(ctx, iter, TokenType::RParen)?;
 
-    expect_token(ctx, iter, TokenType::LBrace)?;
-
-    let mut body = vec![];
-
-    while let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
-        if token.ty == TokenType::RBrace {
-            break;
-        }
-
-        body.push(parse_block_item(ctx, iter)?);
-    }
-
-    expect_token(ctx, iter, TokenType::RBrace)?;
+    let body = parse_block(ctx, iter)?;
 
     Ok(Function {
         ty,
         ident: (ident, token),
         body,
     })
+}
+
+/// Parse an _AST_ block from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ block.
+fn parse_block<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Block<'a>> {
+    expect_token(ctx, iter, TokenType::LBrace)?;
+
+    let mut items = vec![];
+
+    while let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        if token.ty == TokenType::RBrace {
+            break;
+        }
+
+        items.push(parse_block_item(ctx, iter)?);
+    }
+
+    expect_token(ctx, iter, TokenType::RBrace)?;
+
+    Ok(Block { items })
 }
 
 /// Parse an _AST_ block item from a `Token` iterator.
@@ -571,6 +604,7 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     opt_else,
                 })
             }
+            TokenType::LBrace => Ok(Statement::Compound(parse_block(ctx, iter)?)),
             TokenType::Keyword(Reserved::Goto) => {
                 // Consume the "goto" token.
                 let token = iter

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::compiler::frontend::ast::{
-    AST, BlockItem, Declaration, Expression, Function, Statement,
+    AST, Block, BlockItem, Declaration, Expression, Function, Statement,
 };
 use crate::compiler::frontend::parser::semantics::Scope;
 use crate::{Context, Result, fmt_token_err};
@@ -99,12 +99,12 @@ impl SymbolResolver {
 /// # Errors
 ///
 /// Returns an error if the _AST_ contains semantic violations.
-pub fn symbol_resolution(ast: &mut AST<'_>, ctx: &Context<'_>) -> Result<()> {
+pub fn symbol_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'a>> {
     let mut resolver = SymbolResolver::default();
 
     resolve_function(&mut ast.program, ctx, &mut resolver)?;
 
-    Ok(())
+    Ok(ast)
 }
 
 fn resolve_function(
@@ -114,14 +114,24 @@ fn resolve_function(
 ) -> Result<()> {
     resolver.scope.enter_scope();
 
-    for item in &mut f.body {
+    resolve_block(&mut f.body, ctx, resolver)?;
+
+    resolver.scope.reset_to_file_scope();
+
+    Ok(())
+}
+
+fn resolve_block(
+    block: &mut Block<'_>,
+    ctx: &Context<'_>,
+    resolver: &mut SymbolResolver,
+) -> Result<()> {
+    for item in &mut block.items {
         match item {
             BlockItem::Stmt(stmt) => resolve_statement(stmt, ctx, resolver)?,
             BlockItem::Decl(decl) => resolve_declaration(decl, ctx, resolver)?,
         }
     }
-
-    resolver.scope.exit_scope();
 
     Ok(())
 }
@@ -149,7 +159,15 @@ fn resolve_statement(
 
             Ok(())
         }
+        Statement::Compound(block) => {
+            resolver.scope.enter_scope();
 
+            resolve_block(block, ctx, resolver)?;
+
+            resolver.scope.exit_scope();
+
+            Ok(())
+        }
         Statement::Labeled { stmt, .. } => resolve_statement(stmt, ctx, resolver),
         Statement::Goto { .. } | Statement::Empty => Ok(()),
     }

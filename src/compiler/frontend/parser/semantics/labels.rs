@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use crate::compiler::frontend::ast::{AST, BlockItem, Statement};
+use crate::compiler::frontend::ast::{AST, Block, BlockItem, Statement};
 use crate::compiler::frontend::lexer::Token;
 use crate::{Context, Result, fmt_token_err};
 
@@ -15,7 +15,7 @@ use crate::{Context, Result, fmt_token_err};
 struct LabelResolver<'a> {
     labels: HashMap<String, String>,
     pending_gotos: Vec<(String, Token<'a>)>,
-    fn_ident: &'a str,
+    fn_ident: String,
 }
 
 impl<'a> LabelResolver<'a> {
@@ -69,7 +69,21 @@ impl<'a> LabelResolver<'a> {
 /// # Errors
 ///
 /// Returns an error if the _AST_ contains semantic violations.
-pub fn label_resolution(ast: &mut AST<'_>, ctx: &Context<'_>) -> Result<()> {
+pub fn label_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'a>> {
+    fn resolve_block<'a>(
+        block: &Block<'a>,
+        ctx: &Context<'_>,
+        resolver: &mut LabelResolver<'a>,
+    ) -> Result<()> {
+        for item in &block.items {
+            if let BlockItem::Stmt(stmt) = item {
+                resolve_statement(stmt, ctx, resolver)?;
+            }
+        }
+
+        Ok(())
+    }
+
     fn resolve_statement<'a>(
         stmt: &Statement<'a>,
         ctx: &Context<'_>,
@@ -83,7 +97,7 @@ pub fn label_resolution(ast: &mut AST<'_>, ctx: &Context<'_>) -> Result<()> {
                     resolve_statement(stmt, ctx, resolver)?;
                 }
             }
-            Statement::Goto { target, token } => resolver.register_goto((target, token)),
+            Statement::Compound(block) => resolve_block(block, ctx, resolver)?,
             Statement::Labeled { label, token, stmt } => {
                 if resolver.is_label_registered(label) {
                     let tok_str = format!("{token:?}");
@@ -102,22 +116,19 @@ pub fn label_resolution(ast: &mut AST<'_>, ctx: &Context<'_>) -> Result<()> {
 
                 resolve_statement(stmt, ctx, resolver)?;
             }
+            Statement::Goto { target, token } => resolver.register_goto((target, token)),
             Statement::Return(_) | Statement::Expression(_) | Statement::Empty => {}
         }
 
         Ok(())
     }
 
-    let mut resolver = LabelResolver::default();
+    let mut resolver = LabelResolver {
+        fn_ident: ast.program.ident.0.clone(),
+        ..Default::default()
+    };
 
-    let f = &mut ast.program;
-    resolver.fn_ident = &f.ident.0;
-
-    for item in &f.body {
-        if let BlockItem::Stmt(stmt) = item {
-            resolve_statement(stmt, ctx, &mut resolver)?;
-        }
-    }
+    resolve_block(&ast.program.body, ctx, &mut resolver)?;
 
     if let Err((label, token)) = resolver.validate_gotos() {
         let tok_str = format!("{token:?}");
@@ -134,44 +145,52 @@ pub fn label_resolution(ast: &mut AST<'_>, ctx: &Context<'_>) -> Result<()> {
         ));
     }
 
-    for item in &mut f.body {
-        if let BlockItem::Stmt(stmt) = item {
-            label_update(stmt, &resolver);
-        }
-    }
+    update_labels(&mut ast.program.body, &resolver);
 
-    Ok(())
+    Ok(ast)
 }
 
 /// Replaces a label declaration or `goto` target in the _AST_ statement with
 /// it's canonical identifier.
-fn label_update(stmt: &mut Statement<'_>, resolver: &LabelResolver<'_>) {
-    match stmt {
-        Statement::If { then, opt_else, .. } => {
-            label_update(then, resolver);
-
-            if let Some(stmt) = opt_else {
-                label_update(stmt, resolver);
+fn update_labels<'a>(body: &mut Block<'a>, resolver: &LabelResolver<'a>) {
+    fn resolve_block<'a>(block: &mut Block<'a>, resolver: &LabelResolver<'a>) {
+        for item in &mut block.items {
+            if let BlockItem::Stmt(stmt) = item {
+                resolve_statement(stmt, resolver);
             }
         }
-        Statement::Goto { target, .. } => {
-            target.clone_from(
-                resolver
-                    .labels
-                    .get(target)
-                    .expect("`goto` target should have been encountered during label resolution"),
-            );
-        }
-        Statement::Labeled { label, stmt, .. } => {
-            label.clone_from(
-                resolver
-                    .labels
-                    .get(label)
-                    .expect("label should have been encountered during label resolution"),
-            );
-
-            label_update(stmt, resolver);
-        }
-        Statement::Return(_) | Statement::Expression(_) | Statement::Empty => {}
     }
+
+    fn resolve_statement<'a>(stmt: &mut Statement<'a>, resolver: &LabelResolver<'a>) {
+        match stmt {
+            Statement::If { then, opt_else, .. } => {
+                resolve_statement(then, resolver);
+
+                if let Some(stmt) = opt_else {
+                    resolve_statement(stmt, resolver);
+                }
+            }
+            Statement::Compound(block) => resolve_block(block, resolver),
+            Statement::Labeled { label, stmt, .. } => {
+                label.clone_from(
+                    resolver
+                        .labels
+                        .get(label)
+                        .expect("label should have been encountered during label resolution"),
+                );
+
+                resolve_statement(stmt, resolver);
+            }
+            Statement::Goto { target, .. } => {
+                target.clone_from(
+                    resolver.labels.get(target).expect(
+                        "`goto` target should have been encountered during label resolution",
+                    ),
+                );
+            }
+            Statement::Return(_) | Statement::Expression(_) | Statement::Empty => {}
+        }
+    }
+
+    resolve_block(body, resolver);
 }
