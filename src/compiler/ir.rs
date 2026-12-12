@@ -272,15 +272,15 @@ fn generate_ir_function<'a>(
 
                 builder.instructions.push(Instruction::Label(e_lbl));
             }
-            ast::Statement::Goto { target, .. } => {
-                builder.instructions.push(Instruction::Jump(target.clone()));
-            }
+            ast::Statement::Compound(block) => process_block(block, builder),
             ast::Statement::Labeled { label, stmt, .. } => {
                 builder.instructions.push(Instruction::Label(label.clone()));
                 process_statement(stmt, builder);
             }
+            ast::Statement::Goto { target, .. } => {
+                builder.instructions.push(Instruction::Jump(target.clone()));
+            }
             ast::Statement::Empty => {}
-            ast::Statement::Compound(_) => todo!(),
         }
     }
 
