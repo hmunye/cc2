@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::compiler::frontend::ast::{
-    AST, Block, BlockItem, Declaration, Expression, Function, Statement,
+    AST, Block, BlockItem, Declaration, Expression, ForInit, Function, Statement,
 };
 use crate::compiler::frontend::parser::semantics::Scope;
 use crate::{Context, Result, fmt_token_err};
@@ -101,7 +101,6 @@ impl SymbolResolver {
 /// Returns an error if the _AST_ contains semantic violations.
 pub fn symbol_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'a>> {
     let mut resolver = SymbolResolver::default();
-
     resolve_function(&mut ast.program, ctx, &mut resolver)?;
 
     Ok(ast)
@@ -169,7 +168,54 @@ fn resolve_statement(
             Ok(())
         }
         Statement::Labeled { stmt, .. } => resolve_statement(stmt, ctx, resolver),
-        Statement::Goto { .. } | Statement::Empty => Ok(()),
+        Statement::While { cond, stmt, .. } | Statement::Do { stmt, cond, .. } => {
+            resolve_expression(cond, ctx, resolver)?;
+            resolve_statement(stmt, ctx, resolver)
+        }
+        Statement::For {
+            init,
+            cond,
+            post,
+            stmt,
+            ..
+        } => {
+            // Only declaration initializers introduce a new scope.
+            let enter_scope = matches!(&**init, ForInit::Decl(_));
+            if enter_scope {
+                resolver.scope.enter_scope();
+            }
+
+            match &mut **init {
+                ForInit::Decl(decl) => {
+                    resolve_declaration(decl, ctx, resolver)?;
+                }
+                ForInit::Expr(init) => {
+                    if let Some(init) = init {
+                        resolve_expression(init, ctx, resolver)?;
+                    }
+                }
+            }
+
+            if let Some(cond) = cond {
+                resolve_expression(cond, ctx, resolver)?;
+            }
+
+            if let Some(post) = post {
+                resolve_expression(post, ctx, resolver)?;
+            }
+
+            resolve_statement(stmt, ctx, resolver)?;
+
+            if enter_scope {
+                resolver.scope.exit_scope();
+            }
+
+            Ok(())
+        }
+        Statement::Goto { .. }
+        | Statement::Break { .. }
+        | Statement::Continue { .. }
+        | Statement::Empty => Ok(()),
     }
 }
 

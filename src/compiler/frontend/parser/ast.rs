@@ -7,7 +7,9 @@ use std::fmt;
 
 use crate::compiler::frontend::lexer::{OperatorKind, Reserved, Token, TokenType};
 
-use crate::compiler::frontend::parser::semantics::{label_resolution, symbol_resolution};
+use crate::compiler::frontend::parser::semantics::{
+    ctrl_resolution, label_resolution, symbol_resolution,
+};
 use crate::compiler::frontend::types::ConstantValue;
 use crate::{Context, Result, fmt_err, fmt_token_err};
 
@@ -108,6 +110,13 @@ impl fmt::Display for Declaration<'_> {
     }
 }
 
+/// _AST_ `for` statement initial clause.
+#[derive(Debug)]
+pub enum ForInit<'a> {
+    Decl(Declaration<'a>),
+    Expr(Option<Expression<'a>>),
+}
+
 /// _AST_ statement.
 #[derive(Debug)]
 pub enum Statement<'a> {
@@ -129,6 +138,33 @@ pub enum Statement<'a> {
         target: String,
         /// `goto` keyword token.
         token: Token<'a>,
+    },
+    Break {
+        label: String,
+        /// `break` keyword token.
+        token: Token<'a>,
+    },
+    Continue {
+        label: String,
+        /// `continue` keyword token.
+        token: Token<'a>,
+    },
+    While {
+        cond: Expression<'a>,
+        stmt: Box<Statement<'a>>,
+        label: String,
+    },
+    Do {
+        stmt: Box<Statement<'a>>,
+        cond: Expression<'a>,
+        label: String,
+    },
+    For {
+        init: Box<ForInit<'a>>,
+        cond: Option<Expression<'a>>,
+        post: Option<Expression<'a>>,
+        stmt: Box<Statement<'a>>,
+        label: String,
     },
     Empty,
 }
@@ -167,6 +203,43 @@ impl Statement<'_> {
             }
             Statement::Goto { target, .. } => {
                 writeln!(f, "{pad}Goto {target:?}")
+            }
+            Statement::Break { label, .. } => {
+                writeln!(f, "{pad}Break <label {label:?}>")
+            }
+            Statement::Continue { label, .. } => {
+                writeln!(f, "{pad}Continue <label {label:?}>")
+            }
+            Statement::While { cond, stmt, label } => {
+                writeln!(f, "{pad}While <label {label:?}> ({cond})")?;
+                stmt.fmt_with_indent(f, indent + 2)
+            }
+            Statement::Do { stmt, cond, label } => {
+                writeln!(f, "{pad}Do <label {label:?}>")?;
+                stmt.fmt_with_indent(f, indent + 2)?;
+                writeln!(f, "{}/* while */ ({cond})", "  ".repeat(indent + 2))
+            }
+            Statement::For {
+                init,
+                cond,
+                post,
+                stmt,
+                label,
+            } => {
+                let init_fmt = match &**init {
+                    ForInit::Decl(decl) => format!("Decl: {decl}"),
+                    ForInit::Expr(expr) => expr.as_ref().map_or_default(ToString::to_string),
+                };
+
+                let cond_fmt = cond.as_ref().map_or_default(ToString::to_string);
+                let post_fmt = post.as_ref().map_or_default(ToString::to_string);
+
+                writeln!(
+                    f,
+                    "{pad}For <label {label:?}> ({init_fmt}; {cond_fmt}; {post_fmt})",
+                )?;
+
+                stmt.fmt_with_indent(f, indent + 2)
             }
             Statement::Empty => {
                 writeln!(f, "{pad}Empty \";\"")
@@ -421,6 +494,7 @@ pub fn parse_ast<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
     let ast = symbol_resolution(ast, ctx)?;
     let ast = label_resolution(ast, ctx)?;
+    let ast = ctrl_resolution(ast, ctx)?;
 
     Ok(ast)
 }
@@ -556,6 +630,35 @@ fn parse_declaration<'a, I: Iterator<Item = Result<Token<'a>>>>(
     })
 }
 
+/// Parse an _AST_ `for` statement initial clause from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ `for` statement initial clause.
+fn parse_for_init<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<ForInit<'a>> {
+    if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        #[allow(clippy::single_match_else)]
+        match token.ty {
+            TokenType::Keyword(Reserved::Int) => Ok(ForInit::Decl(parse_declaration(ctx, iter)?)),
+            _ => {
+                let expr = parse_opt_expression(ctx, iter, TokenType::Semicolon)?;
+                expect_token(ctx, iter, TokenType::Semicolon)?;
+
+                Ok(ForInit::Expr(expr))
+            }
+        }
+    } else {
+        Err(fmt_err!(
+            ctx.program,
+            "expected '<for_init>' at end of input"
+        ))
+    }
+}
+
 /// Parses an _AST_ statement from a `Token` iterator.
 ///
 /// # Errors
@@ -617,6 +720,102 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 expect_token(ctx, iter, TokenType::Semicolon)?;
 
                 Ok(Statement::Goto { target, token })
+            }
+            TokenType::Keyword(Reserved::Break) => {
+                // Consume the "break" token.
+                let token = iter
+                    .next()
+                    .expect("next token should be present")
+                    .expect("next token should be ok");
+
+                expect_token(ctx, iter, TokenType::Semicolon)?;
+
+                Ok(Statement::Break {
+                    // Label assigned during the control-flow labeling pass.
+                    label: String::new(),
+                    token,
+                })
+            }
+            TokenType::Keyword(Reserved::Continue) => {
+                // Consume the "continue" token.
+                let token = iter
+                    .next()
+                    .expect("next token should be present")
+                    .expect("next token should be ok");
+
+                expect_token(ctx, iter, TokenType::Semicolon)?;
+
+                Ok(Statement::Continue {
+                    // Label assigned during the control-flow labeling pass.
+                    label: String::new(),
+                    token,
+                })
+            }
+            TokenType::Keyword(Reserved::While) => {
+                // Consume the "while" token.
+                let _ = iter.next();
+
+                expect_token(ctx, iter, TokenType::LParen)?;
+
+                let cond = parse_expression(ctx, iter, 0)?;
+
+                expect_token(ctx, iter, TokenType::RParen)?;
+
+                let stmt = parse_statement(ctx, iter)?;
+
+                Ok(Statement::While {
+                    cond,
+                    stmt: Box::new(stmt),
+                    // Label assigned during the control-flow labeling pass.
+                    label: String::new(),
+                })
+            }
+            TokenType::Keyword(Reserved::Do) => {
+                // Consume the "do" token.
+                let _ = iter.next();
+
+                let stmt = parse_statement(ctx, iter)?;
+
+                expect_token(ctx, iter, TokenType::Keyword(Reserved::While))?;
+
+                expect_token(ctx, iter, TokenType::LParen)?;
+
+                let cond = parse_expression(ctx, iter, 0)?;
+
+                expect_token(ctx, iter, TokenType::RParen)?;
+                expect_token(ctx, iter, TokenType::Semicolon)?;
+
+                Ok(Statement::Do {
+                    stmt: Box::new(stmt),
+                    cond,
+                    // Label assigned during the control-flow labeling pass.
+                    label: String::new(),
+                })
+            }
+            TokenType::Keyword(Reserved::For) => {
+                // Consume the "for" token.
+                let _ = iter.next();
+
+                expect_token(ctx, iter, TokenType::LParen)?;
+
+                let opt_init = parse_for_init(ctx, iter)?;
+
+                let cond = parse_opt_expression(ctx, iter, TokenType::Semicolon)?;
+                expect_token(ctx, iter, TokenType::Semicolon)?;
+
+                let post = parse_opt_expression(ctx, iter, TokenType::RParen)?;
+                expect_token(ctx, iter, TokenType::RParen)?;
+
+                let stmt = parse_statement(ctx, iter)?;
+
+                Ok(Statement::For {
+                    init: Box::new(opt_init),
+                    cond,
+                    post,
+                    stmt: Box::new(stmt),
+                    // Label assigned during the control-flow labeling pass.
+                    label: String::new(),
+                })
             }
             TokenType::Semicolon => {
                 // Consume the ";" token.
@@ -789,6 +988,32 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
     }
 
     Ok(lhs)
+}
+
+/// Parses an optional _AST_ expression from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid optional _AST_ expression.
+fn parse_opt_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+    end_token: TokenType<'_>,
+) -> Result<Option<Expression<'a>>> {
+    if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        if token.ty == end_token {
+            // NOTE: Not consuming `end_token`.
+            Ok(None)
+        } else {
+            Ok(Some(parse_expression(ctx, iter, 0)?))
+        }
+    } else {
+        Err(fmt_err!(
+            ctx.program,
+            "expected '{end_token}' or '<expr>' at end of input"
+        ))
+    }
 }
 
 /// Parses an _AST_ expression or sub-expression (factor) from a `Token`

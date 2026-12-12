@@ -117,7 +117,16 @@ pub fn label_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'
                 resolve_statement(stmt, ctx, resolver)?;
             }
             Statement::Goto { target, token } => resolver.register_goto((target, token)),
-            Statement::Return(_) | Statement::Expression(_) | Statement::Empty => {}
+            Statement::While { stmt, .. }
+            | Statement::Do { stmt, .. }
+            | Statement::For { stmt, .. } => {
+                resolve_statement(stmt, ctx, resolver)?;
+            }
+            Statement::Return(_)
+            | Statement::Expression(_)
+            | Statement::Break { .. }
+            | Statement::Continue { .. }
+            | Statement::Empty => {}
         }
 
         Ok(())
@@ -188,7 +197,16 @@ fn update_labels<'a>(body: &mut Block<'a>, resolver: &LabelResolver<'a>) {
                     ),
                 );
             }
-            Statement::Return(_) | Statement::Expression(_) | Statement::Empty => {}
+            Statement::While { stmt, .. }
+            | Statement::Do { stmt, .. }
+            | Statement::For { stmt, .. } => {
+                resolve_statement(stmt, resolver);
+            }
+            Statement::Return(_)
+            | Statement::Expression(_)
+            | Statement::Break { .. }
+            | Statement::Continue { .. }
+            | Statement::Empty => {}
         }
     }
 

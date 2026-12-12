@@ -281,6 +281,7 @@ fn generate_ir_function<'a>(
                 builder.instructions.push(Instruction::Jump(target.clone()));
             }
             ast::Statement::Empty => {}
+            _ => todo!(),
         }
     }
 
