@@ -19,6 +19,11 @@ pub enum Reserved {
     If,
     Else,
     Goto,
+    Do,
+    While,
+    For,
+    Break,
+    Continue,
 }
 
 impl Reserved {
@@ -30,6 +35,11 @@ impl Reserved {
             Reserved::If => "if",
             Reserved::Else => "else",
             Reserved::Goto => "goto",
+            Reserved::Do => "do",
+            Reserved::While => "while",
+            Reserved::For => "for",
+            Reserved::Break => "break",
+            Reserved::Continue => "continue",
         }
     }
 
@@ -41,6 +51,11 @@ impl Reserved {
             "if" => Some(Reserved::If),
             "else" => Some(Reserved::Else),
             "goto" => Some(Reserved::Goto),
+            "do" => Some(Reserved::Do),
+            "while" => Some(Reserved::While),
+            "for" => Some(Reserved::For),
+            "break" => Some(Reserved::Break),
+            "continue" => Some(Reserved::Continue),
             _ => None,
         }
     }
