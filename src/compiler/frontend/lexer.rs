@@ -24,6 +24,9 @@ pub enum Reserved {
     For,
     Break,
     Continue,
+    Switch,
+    Case,
+    Default,
 }
 
 impl Reserved {
@@ -40,6 +43,9 @@ impl Reserved {
             Reserved::For => "for",
             Reserved::Break => "break",
             Reserved::Continue => "continue",
+            Reserved::Switch => "switch",
+            Reserved::Case => "case",
+            Reserved::Default => "default",
         }
     }
 
@@ -56,6 +62,9 @@ impl Reserved {
             "for" => Some(Reserved::For),
             "break" => Some(Reserved::Break),
             "continue" => Some(Reserved::Continue),
+            "switch" => Some(Reserved::Switch),
+            "case" => Some(Reserved::Case),
+            "default" => Some(Reserved::Default),
             _ => None,
         }
     }
