@@ -1,0 +1,277 @@
+//! Switch Analysis
+//!
+//! Semantic analysis pass which resolves `switch` statements and their
+//! `case`/`default` labels.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::compiler::frontend::ast::{
+    AST, Block, BlockItem, Expression, LabeledStatement, Statement, SwitchCase,
+};
+use crate::compiler::frontend::types::ConstantValue;
+use crate::{Context, Result, fmt_token_err};
+
+/// Type of label within a `switch` statement.
+#[derive(Debug, Clone, Copy)]
+enum LabelType {
+    Case,
+    Default,
+}
+
+type ScopedSwitches<'a> =
+    HashMap<String, (HashSet<ConstantValue>, Option<String>, Vec<SwitchCase<'a>>)>;
+
+/// Helper for performing switch analysis in an _AST_.
+#[derive(Debug, Default)]
+struct SwitchResolver<'a> {
+    labels: Vec<String>,
+    scope_cases: ScopedSwitches<'a>,
+    case_count: usize,
+    default_count: usize,
+}
+
+impl<'a> SwitchResolver<'a> {
+    /// Generates a unique label identifier with the given `LabelType`.
+    fn new_label(&mut self, kind: LabelType) -> String {
+        // The `.` separator prevents collisions with user-defined labels.
+        match kind {
+            LabelType::Case => {
+                let label = format!("case.{}", self.case_count);
+                self.case_count += 1;
+
+                label
+            }
+            LabelType::Default => {
+                let label = format!("default.{}", self.default_count);
+                self.default_count += 1;
+
+                label
+            }
+        }
+    }
+
+    /// Registers a `case` expression, returning its label if its expression has
+    /// not been used within the current `switch` context.
+    fn register_case(&mut self, label: &str, expr: &Expression<'a>) -> Option<String> {
+        let case_label = self.new_label(LabelType::Case);
+
+        let entry = self
+            .scope_cases
+            .entry(label.to_string())
+            .or_insert_with(|| (HashSet::new(), None, Vec::new()));
+
+        entry.2.push(SwitchCase {
+            label: case_label.clone(),
+            expr: expr.clone(),
+        });
+
+        let val = match expr {
+            Expression::Constant(v) => *v,
+            _ => panic!("case expressions must be constant expressions"),
+        };
+
+        entry.0.insert(val).then_some(case_label)
+    }
+
+    /// Registers a `default` statement, returning its label if no other
+    /// `default` statement has been encountered within the current `switch`.
+    fn register_default(&mut self, label: &str) -> Option<String> {
+        let default_label = self.new_label(LabelType::Default);
+
+        let entry = self
+            .scope_cases
+            .entry(label.to_string())
+            .or_insert_with(|| (HashSet::new(), None, Vec::new()));
+
+        entry.1.is_none().then(|| {
+            entry.1 = Some(default_label.clone());
+            default_label
+        })
+    }
+
+    /// Enters a new `switch` context with the given `label`.
+    fn enter_switch(&mut self, label: &str) {
+        self.labels.push(label.to_string());
+    }
+
+    /// Exits the most recent `switch` context, appending the collected switch
+    /// cases to `cases`.
+    fn exit_switch(&mut self, cases: &mut Vec<SwitchCase<'a>>) {
+        let label = self.labels.pop().expect("switch context should be active");
+
+        let entry = self
+            .scope_cases
+            .entry(label)
+            .or_insert_with(|| (HashSet::new(), None, Vec::new()));
+
+        cases.append(&mut entry.2);
+    }
+
+    /// Returns the label of the current `switch` context, or `None` if no
+    /// context is available.
+    fn current_switch(&self) -> Option<String> {
+        self.labels.last().cloned()
+    }
+
+    /// Returns the `default` statement label if one has been encountered within
+    /// the current `switch` context.
+    fn current_default(&mut self) -> Option<String> {
+        let label = self.current_switch()?;
+        let entry = self.scope_cases.get_mut(&label)?;
+
+        entry.1.take()
+    }
+}
+
+/// Performs semantic analysis on an _AST_, resolving `switch` statements and
+/// their `case`/`default` labels.
+///
+/// # Errors
+///
+/// Returns an error if the _AST_ contains semantic violations.
+pub fn switch_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'a>> {
+    let mut resolver = SwitchResolver::default();
+    resolve_block(&mut ast.program.body, ctx, &mut resolver)?;
+
+    Ok(ast)
+}
+
+fn resolve_block<'a>(
+    block: &mut Block<'a>,
+    ctx: &Context<'_>,
+    resolver: &mut SwitchResolver<'a>,
+) -> Result<()> {
+    for item in &mut block.items {
+        if let BlockItem::Stmt(stmt) = item {
+            resolve_statement(stmt, ctx, resolver)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn resolve_statement<'a>(
+    stmt: &mut Statement<'a>,
+    ctx: &Context<'_>,
+    resolver: &mut SwitchResolver<'a>,
+) -> Result<()> {
+    match stmt {
+        Statement::If { then, opt_else, .. } => {
+            resolve_statement(then, ctx, resolver)?;
+            if let Some(else_stmt) = opt_else {
+                resolve_statement(else_stmt, ctx, resolver)?;
+            }
+        }
+        Statement::Compound(block) => {
+            resolve_block(block, ctx, resolver)?;
+        }
+        Statement::Label(label_stmt) => match label_stmt {
+            LabeledStatement::Label { stmt, .. } => {
+                resolve_statement(stmt, ctx, resolver)?;
+            }
+            LabeledStatement::Case {
+                label,
+                expr,
+                stmt,
+                token,
+            } => {
+                if let Some(ctx_label) = resolver.current_switch() {
+                    if let Some(case_label) = resolver.register_case(ctx_label.as_str(), expr) {
+                        *label = case_label;
+                    } else {
+                        let tok_str = format!("{token:?}");
+                        let line_content = ctx.from_src(token.loc.line_span);
+
+                        return Err(fmt_token_err!(
+                            token.loc.file_path.display(),
+                            token.loc.line,
+                            token.loc.col,
+                            tok_str,
+                            tok_str.len() - 1,
+                            line_content,
+                            "duplicate case value"
+                        ));
+                    }
+                } else {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.loc.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.loc.file_path.display(),
+                        token.loc.line,
+                        token.loc.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "case label not within a switch statement"
+                    ));
+                }
+
+                resolve_statement(stmt, ctx, resolver)?;
+            }
+            LabeledStatement::Default { label, stmt, token } => {
+                if let Some(ctx_label) = resolver.current_switch() {
+                    if let Some(default_label) = resolver.register_default(ctx_label.as_str()) {
+                        *label = default_label;
+                    } else {
+                        let tok_str = format!("{token:?}");
+                        let line_content = ctx.from_src(token.loc.line_span);
+
+                        return Err(fmt_token_err!(
+                            token.loc.file_path.display(),
+                            token.loc.line,
+                            token.loc.col,
+                            tok_str,
+                            tok_str.len() - 1,
+                            line_content,
+                            "multiple default labels in one switch statement"
+                        ));
+                    }
+                } else {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.loc.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.loc.file_path.display(),
+                        token.loc.line,
+                        token.loc.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "default label not within a switch statement"
+                    ));
+                }
+
+                resolve_statement(stmt, ctx, resolver)?;
+            }
+        },
+        Statement::While { stmt, .. }
+        | Statement::Do { stmt, .. }
+        | Statement::For { stmt, .. } => {
+            resolve_statement(stmt, ctx, resolver)?;
+        }
+        Statement::Switch {
+            stmt,
+            cases,
+            default_label,
+            switch_label,
+            ..
+        } => {
+            resolver.enter_switch(switch_label);
+
+            resolve_statement(stmt, ctx, resolver)?;
+
+            *default_label = resolver.current_default();
+
+            resolver.exit_switch(cases);
+        }
+        Statement::Return(_)
+        | Statement::Expression(_)
+        | Statement::Break { .. }
+        | Statement::Continue { .. }
+        | Statement::Goto { .. }
+        | Statement::Empty => {}
+    }
+
+    Ok(())
+}

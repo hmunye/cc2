@@ -4,13 +4,21 @@
 //! constructs and validates the usage of `break`/`continue` statements within
 //! each function scope.
 
-use crate::compiler::frontend::ast::{AST, Block, BlockItem, Statement};
+use crate::compiler::frontend::ast::{AST, Block, BlockItem, LabeledStatement, Statement};
 use crate::{Context, Result, fmt_token_err};
+
+/// Type of escapable control-flow construct.
+#[derive(Debug, Clone, Copy)]
+enum CtrlType {
+    Loop,
+    Switch,
+}
 
 /// Identifies an escapable control-flow construct.
 #[derive(Debug, Clone, Copy)]
 struct CtrlLabel<'a> {
     label: &'a str,
+    ty: CtrlType,
 }
 
 /// Helper for performing control-flow analysis in an _AST_.
@@ -18,21 +26,32 @@ struct CtrlLabel<'a> {
 struct CtrlResolver<'a> {
     labels: Vec<CtrlLabel<'a>>,
     loop_count: usize,
+    switch_count: usize,
 }
 
 impl<'a> CtrlResolver<'a> {
-    /// Generates a unique label identifier.
-    fn new_label(&mut self) -> String {
+    /// Generates a unique label identifier with the given `CtrlType`.
+    fn new_label(&mut self, ty: CtrlType) -> String {
         // The `.` separator prevents collisions with user-defined labels.
-        let label = format!("loop.{}", self.loop_count);
-        self.loop_count += 1;
+        match ty {
+            CtrlType::Loop => {
+                let label = format!("loop.{}", self.loop_count);
+                self.loop_count += 1;
 
-        label
+                label
+            }
+            CtrlType::Switch => {
+                let label = format!("switch.{}", self.switch_count);
+                self.switch_count += 1;
+
+                label
+            }
+        }
     }
 
-    /// Enters a control-flow context with the given `label`.
-    fn enter_ctrl(&mut self, label: &'a str) {
-        self.labels.push(CtrlLabel { label });
+    /// Enters a control-flow context with the given `label` and `ty`.
+    fn enter_ctrl(&mut self, label: &'a str, ty: CtrlType) {
+        self.labels.push(CtrlLabel { label, ty });
     }
 
     /// Exits the most recent control-flow context.
@@ -49,7 +68,10 @@ impl<'a> CtrlResolver<'a> {
     /// Returns a reference to the nearest enclosing loop, or `None` if no loop
     /// context is active.
     fn current_loop(&self) -> Option<&'a CtrlLabel<'_>> {
-        self.labels.last()
+        self.labels
+            .iter()
+            .rev()
+            .find(|ctrl| matches!(ctrl.ty, CtrlType::Loop))
     }
 }
 
@@ -97,7 +119,13 @@ fn resolve_statement<'a>(
         Statement::Compound(block) => {
             resolve_block(block, ctx, resolver)?;
         }
-        Statement::Labeled { stmt, .. } => {
+        Statement::Label(label_stmt) => {
+            let stmt = match label_stmt {
+                LabeledStatement::Label { stmt, .. }
+                | LabeledStatement::Case { stmt, .. }
+                | LabeledStatement::Default { stmt, .. } => stmt,
+            };
+
             resolve_statement(stmt, ctx, resolver)?;
         }
         Statement::Break { label, token } => {
@@ -139,9 +167,20 @@ fn resolve_statement<'a>(
         Statement::While { stmt, label, .. }
         | Statement::Do { stmt, label, .. }
         | Statement::For { stmt, label, .. } => {
-            *label = resolver.new_label();
+            *label = resolver.new_label(CtrlType::Loop);
 
-            resolver.enter_ctrl(label);
+            resolver.enter_ctrl(label, CtrlType::Loop);
+
+            resolve_statement(stmt, ctx, resolver)?;
+
+            resolver.exit_ctrl();
+        }
+        Statement::Switch {
+            stmt, switch_label, ..
+        } => {
+            *switch_label = resolver.new_label(CtrlType::Switch);
+
+            resolver.enter_ctrl(switch_label, CtrlType::Switch);
 
             resolve_statement(stmt, ctx, resolver)?;
 

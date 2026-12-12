@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::compiler::frontend::ast::{
-    AST, Block, BlockItem, Declaration, Expression, ForInit, Function, Statement,
+    AST, Block, BlockItem, Declaration, Expression, ForInit, Function, LabeledStatement, Statement,
 };
 use crate::compiler::frontend::parser::semantics::Scope;
 use crate::{Context, Result, fmt_token_err};
@@ -167,8 +167,22 @@ fn resolve_statement(
 
             Ok(())
         }
-        Statement::Labeled { stmt, .. } => resolve_statement(stmt, ctx, resolver),
-        Statement::While { cond, stmt, .. } | Statement::Do { stmt, cond, .. } => {
+        Statement::Label(label_stmt) => {
+            let stmt = match label_stmt {
+                LabeledStatement::Label { stmt, .. } | LabeledStatement::Default { stmt, .. } => {
+                    stmt
+                }
+                LabeledStatement::Case { expr, stmt, .. } => {
+                    resolve_expression(expr, ctx, resolver)?;
+                    stmt
+                }
+            };
+
+            resolve_statement(stmt, ctx, resolver)
+        }
+        Statement::While { cond, stmt, .. }
+        | Statement::Do { stmt, cond, .. }
+        | Statement::Switch { cond, stmt, .. } => {
             resolve_expression(cond, ctx, resolver)?;
             resolve_statement(stmt, ctx, resolver)
         }

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use crate::compiler::frontend::ast::{AST, Block, BlockItem, Statement};
+use crate::compiler::frontend::ast::{AST, Block, BlockItem, LabeledStatement, Statement};
 use crate::compiler::frontend::lexer::Token;
 use crate::{Context, Result, fmt_token_err};
 
@@ -98,28 +98,34 @@ pub fn label_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'
                 }
             }
             Statement::Compound(block) => resolve_block(block, ctx, resolver)?,
-            Statement::Labeled { label, token, stmt } => {
-                if resolver.is_label_registered(label) {
-                    let tok_str = format!("{token:?}");
-                    let line_content = ctx.from_src(token.loc.line_span);
+            Statement::Label(label_stmt) => match label_stmt {
+                LabeledStatement::Label { label, stmt, token } => {
+                    if resolver.is_label_registered(label) {
+                        let tok_str = format!("{token:?}");
+                        let line_content = ctx.from_src(token.loc.line_span);
 
-                    return Err(fmt_token_err!(
-                        token.loc.file_path.display(),
-                        token.loc.line,
-                        token.loc.col,
-                        tok_str,
-                        tok_str.len() - 1,
-                        line_content,
-                        "duplicate label '{tok_str}'",
-                    ));
+                        return Err(fmt_token_err!(
+                            token.loc.file_path.display(),
+                            token.loc.line,
+                            token.loc.col,
+                            tok_str,
+                            tok_str.len() - 1,
+                            line_content,
+                            "duplicate label '{tok_str}'",
+                        ));
+                    }
+
+                    resolve_statement(stmt, ctx, resolver)?;
                 }
-
-                resolve_statement(stmt, ctx, resolver)?;
-            }
+                LabeledStatement::Case { stmt, .. } | LabeledStatement::Default { stmt, .. } => {
+                    resolve_statement(stmt, ctx, resolver)?;
+                }
+            },
             Statement::Goto { target, token } => resolver.register_goto((target, token)),
             Statement::While { stmt, .. }
             | Statement::Do { stmt, .. }
-            | Statement::For { stmt, .. } => {
+            | Statement::For { stmt, .. }
+            | Statement::Switch { stmt, .. } => {
                 resolve_statement(stmt, ctx, resolver)?;
             }
             Statement::Return(_)
@@ -180,16 +186,21 @@ fn update_labels<'a>(body: &mut Block<'a>, resolver: &LabelResolver<'a>) {
                 }
             }
             Statement::Compound(block) => resolve_block(block, resolver),
-            Statement::Labeled { label, stmt, .. } => {
-                label.clone_from(
-                    resolver
-                        .labels
-                        .get(label)
-                        .expect("label should have been encountered during label resolution"),
-                );
+            Statement::Label(label_stmt) => match label_stmt {
+                LabeledStatement::Label { label, stmt, .. } => {
+                    label.clone_from(
+                        resolver
+                            .labels
+                            .get(label)
+                            .expect("label should have been encountered during label resolution"),
+                    );
 
-                resolve_statement(stmt, resolver);
-            }
+                    resolve_statement(stmt, resolver);
+                }
+                LabeledStatement::Case { stmt, .. } | LabeledStatement::Default { stmt, .. } => {
+                    resolve_statement(stmt, resolver);
+                }
+            },
             Statement::Goto { target, .. } => {
                 target.clone_from(
                     resolver.labels.get(target).expect(
@@ -199,7 +210,8 @@ fn update_labels<'a>(body: &mut Block<'a>, resolver: &LabelResolver<'a>) {
             }
             Statement::While { stmt, .. }
             | Statement::Do { stmt, .. }
-            | Statement::For { stmt, .. } => {
+            | Statement::For { stmt, .. }
+            | Statement::Switch { stmt, .. } => {
                 resolve_statement(stmt, resolver);
             }
             Statement::Return(_)

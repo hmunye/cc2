@@ -8,7 +8,7 @@ use std::fmt;
 use crate::compiler::frontend::lexer::{OperatorKind, Reserved, Token, TokenType};
 
 use crate::compiler::frontend::parser::semantics::{
-    ctrl_resolution, label_resolution, symbol_resolution,
+    ctrl_resolution, label_resolution, switch_resolution, symbol_resolution,
 };
 use crate::compiler::frontend::types::ConstantValue;
 use crate::{Context, Result, fmt_err, fmt_token_err};
@@ -117,6 +117,37 @@ pub enum ForInit<'a> {
     Expr(Option<Expression<'a>>),
 }
 
+/// _AST_ labeled statement.
+#[derive(Debug)]
+pub enum LabeledStatement<'a> {
+    Label {
+        label: String,
+        stmt: Box<Statement<'a>>,
+        /// `label` identifier token.
+        token: Token<'a>,
+    },
+    Case {
+        label: String,
+        expr: Expression<'a>,
+        stmt: Box<Statement<'a>>,
+        /// `case` keyword token.
+        token: Token<'a>,
+    },
+    Default {
+        label: String,
+        stmt: Box<Statement<'a>>,
+        /// `default` keyword token.
+        token: Token<'a>,
+    },
+}
+
+/// _AST_ `case` label and expression.
+#[derive(Debug)]
+pub struct SwitchCase<'a> {
+    pub label: String,
+    pub expr: Expression<'a>,
+}
+
 /// _AST_ statement.
 #[derive(Debug)]
 pub enum Statement<'a> {
@@ -128,12 +159,7 @@ pub enum Statement<'a> {
         opt_else: Option<Box<Statement<'a>>>,
     },
     Compound(Block<'a>),
-    Labeled {
-        label: String,
-        stmt: Box<Statement<'a>>,
-        /// `label` identifier token.
-        token: Token<'a>,
-    },
+    Label(LabeledStatement<'a>),
     Goto {
         target: String,
         /// `goto` keyword token.
@@ -166,6 +192,13 @@ pub enum Statement<'a> {
         stmt: Box<Statement<'a>>,
         label: String,
     },
+    Switch {
+        cond: Expression<'a>,
+        stmt: Box<Statement<'a>>,
+        cases: Vec<SwitchCase<'a>>,
+        default_label: Option<String>,
+        switch_label: String,
+    },
     Empty,
 }
 
@@ -197,10 +230,22 @@ impl Statement<'_> {
                 Ok(())
             }
             Statement::Compound(block) => block.fmt_with_indent(f, indent),
-            Statement::Labeled { label, stmt, .. } => {
-                writeln!(f, "{pad}Label {label:?}:")?;
-                stmt.fmt_with_indent(f, indent + 2)
-            }
+            Statement::Label(label_stmt) => match label_stmt {
+                LabeledStatement::Label { label, stmt, .. } => {
+                    writeln!(f, "{pad}Label {label:?}:")?;
+                    stmt.fmt_with_indent(f, indent + 2)
+                }
+                LabeledStatement::Case {
+                    label, expr, stmt, ..
+                } => {
+                    writeln!(f, "{pad}Case <label {label:?}> {expr}:")?;
+                    stmt.fmt_with_indent(f, indent + 2)
+                }
+                LabeledStatement::Default { label, stmt, .. } => {
+                    writeln!(f, "{pad}Default <label {label:?}>:")?;
+                    stmt.fmt_with_indent(f, indent + 2)
+                }
+            },
             Statement::Goto { target, .. } => {
                 writeln!(f, "{pad}Goto {target:?}")
             }
@@ -239,6 +284,15 @@ impl Statement<'_> {
                     "{pad}For <label {label:?}> ({init_fmt}; {cond_fmt}; {post_fmt})",
                 )?;
 
+                stmt.fmt_with_indent(f, indent + 2)
+            }
+            Statement::Switch {
+                cond,
+                stmt,
+                switch_label,
+                ..
+            } => {
+                writeln!(f, "{pad}Switch <label {switch_label:?}> ({cond})")?;
                 stmt.fmt_with_indent(f, indent + 2)
             }
             Statement::Empty => {
@@ -495,6 +549,7 @@ pub fn parse_ast<'a, I: Iterator<Item = Result<Token<'a>>>>(
     let ast = symbol_resolution(ast, ctx)?;
     let ast = label_resolution(ast, ctx)?;
     let ast = ctrl_resolution(ast, ctx)?;
+    let ast = switch_resolution(ast, ctx)?;
 
     Ok(ast)
 }
@@ -817,6 +872,64 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     label: String::new(),
                 })
             }
+            TokenType::Keyword(Reserved::Switch) => {
+                // Consume the "switch" token.
+                let _ = iter.next();
+
+                expect_token(ctx, iter, TokenType::LParen)?;
+                let expr = parse_expression(ctx, iter, 0)?;
+                expect_token(ctx, iter, TokenType::RParen)?;
+
+                let stmt = parse_statement(ctx, iter)?;
+
+                Ok(Statement::Switch {
+                    cond: expr,
+                    stmt: Box::new(stmt),
+                    cases: vec![],
+                    default_label: None,
+                    // Label assigned during the control-flow labeling pass.
+                    switch_label: String::new(),
+                })
+            }
+            TokenType::Keyword(Reserved::Case) => {
+                // Consume the "case" token.
+                let token = iter
+                    .next()
+                    .expect("next token should be present")
+                    .expect("next token should be ok");
+
+                let expr = parse_expression(ctx, iter, 0)?;
+
+                expect_token(ctx, iter, TokenType::Colon)?;
+
+                let stmt = parse_statement(ctx, iter)?;
+
+                Ok(Statement::Label(LabeledStatement::Case {
+                    // Label assigned during the control-flow labeling pass.
+                    label: String::new(),
+                    expr,
+                    stmt: Box::new(stmt),
+                    token,
+                }))
+            }
+            TokenType::Keyword(Reserved::Default) => {
+                // Consume the "default" token.
+                let token = iter
+                    .next()
+                    .expect("next token should be present")
+                    .expect("next token should be ok");
+
+                expect_token(ctx, iter, TokenType::Colon)?;
+
+                let stmt = parse_statement(ctx, iter)?;
+
+                Ok(Statement::Label(LabeledStatement::Default {
+                    // Label assigned during the control-flow labeling pass.
+                    label: String::new(),
+                    stmt: Box::new(stmt),
+                    token,
+                }))
+            }
             TokenType::Semicolon => {
                 // Consume the ";" token.
                 let _ = iter.next();
@@ -840,11 +953,11 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
                         let stmt = parse_statement(ctx, iter)?;
 
-                        Ok(Statement::Labeled {
+                        Ok(Statement::Label(LabeledStatement::Label {
                             label: ident,
-                            token,
                             stmt: Box::new(stmt),
-                        })
+                            token,
+                        }))
                     } else {
                         let tok_str = format!("{token:?}");
                         let line_content = ctx.from_src(token.loc.line_span);

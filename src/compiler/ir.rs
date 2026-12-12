@@ -273,10 +273,14 @@ fn generate_ir_function<'a>(
                 builder.instructions.push(Instruction::Label(e_lbl));
             }
             ast::Statement::Compound(block) => process_block(block, builder),
-            ast::Statement::Labeled { label, stmt, .. } => {
-                builder.instructions.push(Instruction::Label(label.clone()));
-                process_statement(stmt, builder);
-            }
+            ast::Statement::Label(label_stmt) => match label_stmt {
+                ast::LabeledStatement::Label { label, stmt, .. }
+                | ast::LabeledStatement::Case { label, stmt, .. }
+                | ast::LabeledStatement::Default { label, stmt, .. } => {
+                    builder.instructions.push(Instruction::Label(label.clone()));
+                    process_statement(stmt, builder);
+                }
+            },
             ast::Statement::Goto { target, .. } => {
                 builder.instructions.push(Instruction::Jump(target.clone()));
             }
@@ -388,6 +392,7 @@ fn generate_ir_function<'a>(
                 ]);
             }
             ast::Statement::Empty => {}
+            ast::Statement::Switch { .. } => todo!(),
         }
     }
 
