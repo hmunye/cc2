@@ -280,8 +280,114 @@ fn generate_ir_function<'a>(
             ast::Statement::Goto { target, .. } => {
                 builder.instructions.push(Instruction::Jump(target.clone()));
             }
+            ast::Statement::Break { label, .. } => {
+                builder
+                    .instructions
+                    .push(Instruction::Jump(format!("break_{label}")));
+            }
+            ast::Statement::Continue { label, .. } => {
+                builder
+                    .instructions
+                    .push(Instruction::Jump(format!("cont_{label}")));
+            }
+            ast::Statement::Do { stmt, cond, label } => {
+                let start_label = builder.new_label("do.start");
+                let cont_label = format!("cont_{label}");
+                let break_label = format!("break_{label}");
+
+                builder
+                    .instructions
+                    .push(Instruction::Label(start_label.clone()));
+
+                process_statement(stmt, builder);
+
+                builder.instructions.push(Instruction::Label(cont_label));
+
+                let cond = generate_ir_value(cond, builder);
+
+                builder.instructions.extend([
+                    Instruction::JumpIfNotZero {
+                        cond,
+                        target: start_label,
+                    },
+                    Instruction::Label(break_label),
+                ]);
+            }
+            ast::Statement::While { cond, stmt, label } => {
+                let cont_label = format!("cont_{label}");
+                let break_label = format!("break_{label}");
+
+                builder
+                    .instructions
+                    .push(Instruction::Label(cont_label.clone()));
+
+                let cond = generate_ir_value(cond, builder);
+
+                builder.instructions.push(Instruction::JumpIfZero {
+                    cond,
+                    target: break_label.clone(),
+                });
+
+                process_statement(stmt, builder);
+
+                builder.instructions.extend([
+                    Instruction::Jump(cont_label),
+                    Instruction::Label(break_label),
+                ]);
+            }
+            ast::Statement::For {
+                init,
+                cond,
+                post,
+                stmt,
+                label,
+            } => {
+                match &**init {
+                    ast::ForInit::Decl(decl) => process_declaration(decl, builder),
+                    ast::ForInit::Expr(opt_expr) => {
+                        if let Some(expr) = opt_expr {
+                            let _ = generate_ir_value(expr, builder);
+                        }
+                    }
+                }
+
+                let start_label = builder.new_label("for.start");
+                let cont_label = format!("cont_{label}");
+                let break_label = format!("break_{label}");
+
+                builder
+                    .instructions
+                    .push(Instruction::Label(start_label.clone()));
+
+                // _C17_ 6.8.5.3
+                //
+                // "An omitted expression-2 is replaced by a nonzero constant."
+                //
+                // Can achieve the same semantics by not including the jump
+                // instruction, since a nonzero constant would never equal zero.
+                if let Some(cond) = cond {
+                    let cond = generate_ir_value(cond, builder);
+
+                    builder.instructions.push(Instruction::JumpIfZero {
+                        cond,
+                        target: break_label.clone(),
+                    });
+                }
+
+                process_statement(stmt, builder);
+
+                builder.instructions.push(Instruction::Label(cont_label));
+
+                if let Some(post) = post {
+                    let _ = generate_ir_value(post, builder);
+                }
+
+                builder.instructions.extend([
+                    Instruction::Jump(start_label),
+                    Instruction::Label(break_label),
+                ]);
+            }
             ast::Statement::Empty => {}
-            _ => todo!(),
         }
     }
 
