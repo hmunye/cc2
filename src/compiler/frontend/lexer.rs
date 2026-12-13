@@ -258,6 +258,8 @@ pub enum TokenType<'a> {
     Question,
     /// Colon (`:`).
     Colon,
+    /// `,`.
+    Comma,
 }
 
 impl fmt::Display for TokenType<'_> {
@@ -274,6 +276,7 @@ impl fmt::Display for TokenType<'_> {
             TokenType::Semicolon => write!(f, "';'"),
             TokenType::Question => write!(f, "'?'"),
             TokenType::Colon => write!(f, "':'"),
+            TokenType::Comma => write!(f, "','"),
         }
     }
 }
@@ -292,6 +295,7 @@ impl fmt::Debug for TokenType<'_> {
             TokenType::Semicolon => write!(f, ";"),
             TokenType::Question => write!(f, "?"),
             TokenType::Colon => write!(f, ":"),
+            TokenType::Comma => write!(f, ","),
         }
     }
 }
@@ -906,6 +910,14 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::Colon,
+                        loc: self.token_location(col),
+                    }));
+                }
+                b',' => {
+                    self.cur += 1;
+
+                    return Some(Ok(Token {
+                        ty: TokenType::Comma,
                         loc: self.token_location(col),
                     }));
                 }

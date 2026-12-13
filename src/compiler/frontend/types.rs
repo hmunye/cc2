@@ -1,7 +1,32 @@
 use std::ffi::c_int;
 use std::fmt;
 
-use crate::compiler::frontend::ast::Type;
+use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
+
+/// Type specifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    Int,
+}
+
+impl<'a> TryFrom<Token<'a>> for Type {
+    type Error = Token<'a>;
+
+    fn try_from(token: Token<'a>) -> Result<Self, Self::Error> {
+        match token.ty {
+            TokenType::Keyword(Reserved::Int) => Ok(Self::Int),
+            _ => Err(token),
+        }
+    }
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Type::Int => write!(f, "Int"),
+        }
+    }
+}
 
 /// Value of a _C_ constant.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]

@@ -10,7 +10,7 @@ use crate::compiler::frontend::lexer::{OperatorKind, Reserved, Token, TokenType}
 use crate::compiler::frontend::parser::semantics::{
     ctrl_resolution, label_resolution, switch_resolution, symbol_resolution,
 };
-use crate::compiler::frontend::types::ConstantValue;
+use crate::compiler::frontend::types::{ConstantValue, Type};
 use crate::{Context, Result, fmt_err, fmt_token_err};
 
 /// Abstract Syntax Tree (_AST_).
@@ -506,31 +506,6 @@ impl fmt::Display for BinaryOperator {
         };
 
         write!(f, "{op}")
-    }
-}
-
-/// _AST_ type specifier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Type {
-    Int,
-}
-
-impl<'a> TryFrom<Token<'a>> for Type {
-    type Error = Token<'a>;
-
-    fn try_from(token: Token<'a>) -> std::result::Result<Self, Self::Error> {
-        match token.ty {
-            TokenType::Keyword(Reserved::Int) => Ok(Self::Int),
-            _ => Err(token),
-        }
-    }
-}
-
-impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Type::Int => write!(f, "Int"),
-        }
     }
 }
 
