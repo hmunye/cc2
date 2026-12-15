@@ -82,6 +82,9 @@ pub enum Instruction<'a> {
     },
     Label(&'a str),
     StackAllocate(isize),
+    StackDeallocate(isize),
+    Push(Operand<'a>),
+    Call(&'a str),
     Ret,
 }
 
@@ -143,6 +146,9 @@ impl fmt::Display for Instruction<'_> {
             Instruction::SetC { code, dst } => write!(f, "{:<15}{dst}", format!("Set{code:?}")),
             Instruction::Label(label) => write!(f, "{:<15}{label:?}", "Label"),
             Instruction::StackAllocate(i) => write!(f, "{:<15}{i}", "StackAllocate"),
+            Instruction::StackDeallocate(i) => write!(f, "{:<15}{i}", "StackDeallocate"),
+            Instruction::Push(op) => write!(f, "{:<15}{op}", "Push"),
+            Instruction::Call(ident) => write!(f, "{:<15}{ident:?}", "Call"),
             Instruction::Ret => write!(f, "Ret"),
         }
     }
@@ -178,6 +184,10 @@ impl fmt::Display for Operand<'_> {
 /// x86-64 _MIR_ register.
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub enum Reg {
+    // =====================================================================
+    // ====================== Caller-saved Registers =======================
+    // =====================================================================
+    //
     /// `%rax` (64-bit), `%eax` (32-bit), `%ax` (16-bit), `%al` (8-bit low),
     /// `%ah` (8-bit high).
     AX,
@@ -187,6 +197,14 @@ pub enum Reg {
     /// `%rdx` (64-bit), `%edx` (32-bit), `%dx` (16-bit), `%dl` (8-bit low),
     /// `%dh` (8-bit high).
     DX,
+    /// `%rdi` (64-bit), `%edi` (32-bit), `%di` (16-bit), `%dil` (8-bit low).
+    DI,
+    /// `%rsi` (64-bit), `%esi` (32-bit), `%si` (16-bit), `%sil` (8-bit low).
+    SI,
+    /// `%r8` (64-bit), `%r8d` (32-bit), `%r8w` (16-bit), `%r8b` (8-bit low).
+    R8,
+    /// `%r9` (64-bit), `%r9d` (32-bit), `%r9w` (16-bit), `%r9b` (8-bit low).
+    R9,
     /// `%r10` (64-bit), `%r10d` (32-bit), `%r10w` (16-bit), `%r10b`
     /// (8-bit low).
     R10,
@@ -250,36 +268,43 @@ pub fn generate_mir<'a>(ir: &'a IR<'_>) -> MIRx86<'a> {
     let mut program = Vec::with_capacity(ir.program.len());
 
     for f in &ir.program {
-        program.push(generate_mir_function(f));
-    }
+        let mut mir_f = generate_mir_function(f);
 
-    let mut mir = MIRx86 { program };
-
-    for f in &mut mir.program {
-        let instructions = &mut f.instructions;
+        let instructions = &mut mir_f.instructions;
 
         let stack_size = resolve_symbols(instructions);
+        let padding = if stack_size & 0xF != 0 {
+            16 - (stack_size & 0xF)
+        } else {
+            0
+        };
 
         legalize_instructions(instructions);
 
-        if stack_size > 0 {
+        if stack_size + padding > 0 {
             // NOTE: O(n) time complexity.
-            instructions.insert(0, Instruction::StackAllocate(stack_size));
+            instructions.insert(0, Instruction::StackAllocate(stack_size + padding));
         }
+
+        program.push(mir_f);
     }
 
-    mir
+    MIRx86 { program }
 }
 
 /// Generates a x86-64 _MIR_ function from an _IR_ function.
 fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
-    let mut instructions = Vec::new();
+    let mut instructions = Vec::with_capacity(f.params.len());
+
+    lower_ir_function_params(&f.params, &mut instructions);
 
     for inst in &f.body {
         match inst {
             ir::Instruction::Return(v) => {
                 let src = generate_mir_operand(v);
 
+                // Under the System V ABI, return values are passed in `%rax`
+                // for 64-bit targets and `%eax` for 32-bit targets.
                 instructions.extend([
                     Instruction::Mov {
                         src,
@@ -429,13 +454,126 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
             ir::Instruction::Label(label) => {
                 instructions.push(Instruction::Label(label.as_str()));
             }
-            ir::Instruction::FnCall { .. } => todo!(),
+            ir::Instruction::FnCall { ident, args, dst } => {
+                // Under the System V ABI, the first six function arguments are
+                // passed in the following registers:
+                //
+                // 64-bit: `%rdi`, `%rsi`, `%rdx`, `%rcx`, `%r8`,  `%r9`
+                // 32-bit: `%edi`, `%esi`, `%edx`, `%ecx`, `%r8d`, `%r9d`
+                let regs = [Reg::DI, Reg::SI, Reg::DX, Reg::CX, Reg::R8, Reg::R9];
+
+                let stack_args = args.len().saturating_sub(6);
+                let needs_padding = (stack_args % 2) == 1;
+
+                if needs_padding {
+                    // Add padding to maintain the 16-byte stack alignment
+                    // required by the System V ABI.
+                    instructions.push(Instruction::StackAllocate(8));
+                }
+
+                instructions.extend(args.iter().take(6).enumerate().map(|(i, arg)| {
+                    Instruction::Mov {
+                        src: generate_mir_operand(arg),
+                        dst: Operand::Register(regs[i]),
+                    }
+                }));
+
+                if stack_args > 0 {
+                    let remaining_args = &args[6..];
+
+                    // Additional parameters are passed from the stack in
+                    // right-to-left order.
+                    for arg in remaining_args.iter().rev() {
+                        let mir_arg = generate_mir_operand(arg);
+
+                        match &mir_arg {
+                            Operand::Register(_) | Operand::Imm32(_) => {
+                                instructions.push(Instruction::Push(mir_arg));
+                            }
+                            // The `pushq` instruction operates on 8-byte
+                            // operands. Pushing a 4-byte stack value directly
+                            // would also include the adjacent 4 bytes. Move
+                            // the value into AX first, then push the register.
+                            _ => {
+                                instructions.extend([
+                                    Instruction::Mov {
+                                        src: mir_arg,
+                                        dst: Operand::Register(Reg::AX),
+                                    },
+                                    Instruction::Push(Operand::Register(Reg::AX)),
+                                ]);
+                            }
+                        }
+                    }
+                }
+
+                instructions.push(Instruction::Call(ident));
+
+                // Restore the stack pointer by releasing the space allocated
+                // for stack-passed arguments and any alignment padding. This
+                // preserves the 16-byte alignment required by subsequent `call`
+                // instructions before the function epilogue.
+                let bytes_dealloc = 8 * stack_args + (if needs_padding { 8 } else { 0 });
+                if bytes_dealloc != 0 {
+                    instructions.push(Instruction::StackDeallocate(bytes_dealloc.cast_signed()));
+                }
+
+                instructions.push(Instruction::Mov {
+                    src: Operand::Register(Reg::AX),
+                    dst: generate_mir_operand(dst),
+                });
+            }
         }
     }
 
     Function {
         label: f.ident,
         instructions,
+    }
+}
+
+/// Lowers _IR_ function parameters into x86-64 _MIR_ instructions, appending to
+/// `out`.
+fn lower_ir_function_params<'a>(params: &'a [&str], out: &mut Vec<Instruction<'a>>) {
+    if params.is_empty() {
+        return;
+    }
+
+    // Under the System V ABI, the first six function arguments are received in
+    // the following registers:
+    //
+    // 64-bit: `%rdi`, `%rsi`, `%rdx`, `%rcx`, `%r8`,  `%r9`
+    // 32-bit: `%edi`, `%esi`, `%edx`, `%ecx`, `%r8d`, `%r9d`
+    //
+    // Copying the arguments onto the stack avoids modifying any caller-saved or
+    // callee-saved registers.
+    let regs = [Reg::DI, Reg::SI, Reg::DX, Reg::CX, Reg::R8, Reg::R9];
+    for (i, param) in params.iter().take(6).enumerate() {
+        out.push(Instruction::Mov {
+            src: Operand::Register(regs[i]),
+            dst: Operand::Symbol { ident: param },
+        });
+    }
+
+    // Additional parameters are retrieved from the stack in right-to-left
+    // order.
+    if params.len().saturating_sub(6) > 0 {
+        let remaining_params = &params[6..];
+
+        // The `call` instruction pushes an 8-byte return address onto the
+        // stack, and the function prologue saves the caller's base pointer.
+        // Therefore, the seventh parameter is located at `16(%rbp)`.
+        let mut offset = 16;
+
+        for param in remaining_params {
+            out.push(Instruction::Mov {
+                src: Operand::Stack(offset),
+                dst: Operand::Symbol { ident: param },
+            });
+
+            // NOTE: Each stack parameter occupies an 8-byte slot.
+            offset += 8;
+        }
     }
 }
 
@@ -462,7 +600,7 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>) -> isize {
         let offset = match offsets.entry(ident) {
             Entry::Occupied(entry) => *entry.get(),
             Entry::Vacant(entry) => {
-                // NOTE: Currently assuming 4-byte offsets.
+                // NOTE: Symbols currently assigned 4-byte stack slots.
                 stack_size += 4;
                 entry.insert(-stack_size);
                 -stack_size
@@ -509,6 +647,11 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>) -> isize {
             Instruction::Idiv(div) => {
                 if let Operand::Symbol { ident } = div {
                     *div = resolve_symbol(ident);
+                }
+            }
+            Instruction::Push(op) => {
+                if let Operand::Symbol { ident, .. } = op {
+                    *op = resolve_symbol(ident);
                 }
             }
             _ => {}

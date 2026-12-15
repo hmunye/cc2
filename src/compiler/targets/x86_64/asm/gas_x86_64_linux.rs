@@ -130,6 +130,19 @@ fn emit_asm_instruction(instruction: &x86_64::Instruction<'_>) -> String {
             format!("set{code}\t{}", emit_asm_operand(dst, 1, false))
         }
         x86_64::Instruction::StackAllocate(v) => format!("subq\t${v}, %rsp"),
+        x86_64::Instruction::StackDeallocate(v) => format!("addq\t${v}, %rsp"),
+        x86_64::Instruction::Push(src) => format!("pushq\t{}", emit_asm_operand(src, 8, false)),
+        // On macOS, function symbols are prefixed with an underscore
+        // (e.g., `call _puts`).
+        //
+        // On Linux, calls to functions defined outside the current translation
+        // unit use the `@PLT` suffix to reference the Procedure Linkage Table
+        // in ELF binaries (e.g., `call puts@PLT`).
+        //
+        // The `call` instruction pushes the return address (the address of the
+        // next instruction) onto the stack, then updates `%rip` with the target
+        // address specified by the instruction operand.
+        x86_64::Instruction::Call(label) => format!("call\t{label}@PLT"),
         // Emit the function epilogue:
         //
         // 1. Restore `%rsp` from `%rbp`, dismantling the current stack frame.
@@ -195,6 +208,38 @@ fn emit_asm_operand(op: &x86_64::Operand<'_>, size: u8, use_high_byte: bool) -> 
                 4 => "%edx",
                 8 => "%rdx",
                 _ => panic!("invalid register size for DX: '{size}'"),
+            }
+            .to_string(),
+            x86_64::Reg::DI => match size {
+                1 => "%dil",
+                2 => "%di",
+                4 => "%edi",
+                8 => "%rdi",
+                _ => panic!("invalid register size for DI: '{size}'"),
+            }
+            .to_string(),
+            x86_64::Reg::SI => match size {
+                1 => "%sil",
+                2 => "%si",
+                4 => "%esi",
+                8 => "%rsi",
+                _ => panic!("invalid register size for SI: '{size}'"),
+            }
+            .to_string(),
+            x86_64::Reg::R8 => match size {
+                1 => "%r8b",
+                2 => "%r8w",
+                4 => "%r8d",
+                8 => "%r8",
+                _ => panic!("invalid register size for R8: '{size}'"),
+            }
+            .to_string(),
+            x86_64::Reg::R9 => match size {
+                1 => "%r9b",
+                2 => "%r9w",
+                4 => "%r9d",
+                8 => "%r9",
+                _ => panic!("invalid register size for R9: '{size}'"),
             }
             .to_string(),
             x86_64::Reg::R10 => match size {
