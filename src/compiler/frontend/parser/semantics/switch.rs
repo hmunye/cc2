@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::compiler::frontend::ast::{
-    AST, Block, BlockItem, Expression, LabeledStatement, Statement, SwitchCase,
+    AST, Block, BlockItem, Declaration, Expression, LabeledStatement, Statement, SwitchCase,
 };
 use crate::compiler::frontend::types::ConstantValue;
 use crate::{Context, Result, fmt_token_err};
@@ -121,6 +121,11 @@ impl<'a> SwitchResolver<'a> {
 
         entry.1.take()
     }
+
+    fn reset(&mut self) {
+        self.scope_cases.clear();
+        self.labels.clear();
+    }
 }
 
 /// Performs semantic analysis on an _AST_, resolving `switch` statements and
@@ -131,7 +136,15 @@ impl<'a> SwitchResolver<'a> {
 /// Returns an error if the _AST_ contains semantic violations.
 pub fn switch_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'a>> {
     let mut resolver = SwitchResolver::default();
-    resolve_block(&mut ast.program.body, ctx, &mut resolver)?;
+
+    for decl in &mut ast.program {
+        if let Declaration::Fn(f) = decl
+            && let Some(body) = &mut f.body
+        {
+            resolve_block(body, ctx, &mut resolver)?;
+            resolver.reset();
+        }
+    }
 
     Ok(ast)
 }

@@ -6,7 +6,9 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
-use crate::compiler::frontend::ast::{AST, Block, BlockItem, LabeledStatement, Statement};
+use crate::compiler::frontend::ast::{
+    AST, Block, BlockItem, Declaration, LabeledStatement, Statement,
+};
 use crate::compiler::frontend::lexer::Token;
 use crate::{Context, Result, fmt_token_err};
 
@@ -60,6 +62,11 @@ impl<'a> LabelResolver<'a> {
                 false
             }
         }
+    }
+
+    fn reset(&mut self, ident: &str) {
+        self.labels.clear();
+        self.fn_ident = ident.to_string();
     }
 }
 
@@ -138,29 +145,36 @@ pub fn label_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'
         Ok(())
     }
 
-    let mut resolver = LabelResolver {
-        fn_ident: ast.program.ident.0.clone(),
-        ..Default::default()
-    };
+    // Labels live in a different namespace from ordinary identifiers within the
+    // same function scope.
+    let mut resolver = LabelResolver::default();
 
-    resolve_block(&ast.program.body, ctx, &mut resolver)?;
+    for decl in &mut ast.program {
+        if let Declaration::Fn(f) = decl
+            && let Some(body) = &mut f.body
+        {
+            resolver.reset(&f.ident.0);
 
-    if let Err((label, token)) = resolver.validate_gotos() {
-        let tok_str = format!("{token:?}");
-        let line_content = ctx.from_src(token.loc.line_span);
+            resolve_block(body, ctx, &mut resolver)?;
 
-        return Err(fmt_token_err!(
-            token.loc.file_path.display(),
-            token.loc.line,
-            token.loc.col,
-            tok_str,
-            tok_str.len() - 1,
-            line_content,
-            "label '{label}' used but not defined",
-        ));
+            if let Err((label, token)) = resolver.validate_gotos() {
+                let tok_str = format!("{token:?}");
+                let line_content = ctx.from_src(token.loc.line_span);
+
+                return Err(fmt_token_err!(
+                    token.loc.file_path.display(),
+                    token.loc.line,
+                    token.loc.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "label '{label}' used but not defined",
+                ));
+            }
+
+            update_labels(body, &resolver);
+        }
     }
-
-    update_labels(&mut ast.program.body, &resolver);
 
     Ok(ast)
 }

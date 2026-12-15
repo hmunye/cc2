@@ -4,9 +4,10 @@ use std::fmt;
 use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
 
 /// Type specifier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Int,
+    Fn { params: Vec<Type>, ret: Box<Type> },
 }
 
 impl<'a> TryFrom<Token<'a>> for Type {
@@ -24,6 +25,7 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Type::Int => write!(f, "Int"),
+            Type::Fn { .. } => write!(f, "Fn"),
         }
     }
 }

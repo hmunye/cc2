@@ -7,23 +7,71 @@ use std::fmt;
 
 use crate::compiler::frontend::lexer::{OperatorKind, Reserved, Token, TokenType};
 
-use crate::compiler::frontend::parser::semantics::{
-    ctrl_resolution, label_resolution, switch_resolution, symbol_resolution,
-};
+use crate::compiler::frontend::parser::{SymbolTable, semantics};
 use crate::compiler::frontend::types::{ConstantValue, Type};
 use crate::{Context, Result, fmt_err, fmt_token_err};
 
 /// Abstract Syntax Tree (_AST_).
 #[derive(Debug)]
 pub struct AST<'a> {
-    pub program: Function<'a>,
+    pub program: Vec<Declaration<'a>>,
 }
 
 impl fmt::Display for AST<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Program")?;
-        self.program.fmt_with_indent(f, 2)
+
+        for decl in &self.program {
+            decl.fmt_with_indent(f, 2)?;
+        }
+
+        Ok(())
     }
+}
+
+/// _AST_ declaration.
+#[derive(Debug)]
+pub enum Declaration<'a> {
+    Var {
+        ty: Type,
+        ident: (String, Token<'a>),
+        init: Option<Expression<'a>>,
+    },
+    Fn(Function<'a>),
+}
+
+impl Declaration<'_> {
+    fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
+        let pad = "  ".repeat(indent);
+
+        match self {
+            var @ Declaration::Var { .. } => writeln!(f, "{pad}{var}"),
+            Declaration::Fn(func) => func.fmt_with_indent(f, indent),
+        }
+    }
+}
+
+impl fmt::Display for Declaration<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Declaration::Var {
+                ty,
+                ident: (ident, _),
+                init,
+            } => match init {
+                Some(expr) => write!(f, "{ty} {ident:?} = {expr}"),
+                None => write!(f, "{ty} {ident:?} = <uninit>"),
+            },
+            Declaration::Fn(func) => func.fmt_with_indent(f, 0),
+        }
+    }
+}
+
+/// _AST_ function parameter.
+#[derive(Debug)]
+pub struct Param<'a> {
+    pub ty: Type,
+    pub ident: (String, Token<'a>),
 }
 
 /// _AST_ function.
@@ -31,37 +79,27 @@ impl fmt::Display for AST<'_> {
 pub struct Function<'a> {
     pub ty: Type,
     pub ident: (String, Token<'a>),
-    pub body: Block<'a>,
+    pub params: Vec<Param<'a>>,
+    pub body: Option<Block<'a>>,
 }
 
 impl Function<'_> {
     fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
         let pad = "  ".repeat(indent);
-        let param = "void";
+        let params = self
+            .params
+            .iter()
+            .map(|param| param.ident.0.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
 
-        writeln!(f, "{pad}{} {:?}({param})", self.ty, self.ident.0)?;
+        writeln!(f, "{pad}{} {:?}({params})", self.ty, self.ident.0)?;
 
-        self.body.fmt_with_indent(f, indent + 2)
-    }
-}
-
-/// _AST_ block.
-#[derive(Debug)]
-pub struct Block<'a> {
-    pub items: Vec<BlockItem<'a>>,
-}
-
-impl Block<'_> {
-    fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
-        let pad = "  ".repeat(indent);
-
-        writeln!(f, "{pad}Block: {{")?;
-
-        for item in &self.items {
-            item.fmt_with_indent(f, indent + 2)?;
+        if let Some(body) = &self.body {
+            body.fmt_with_indent(f, indent + 2)?;
         }
 
-        writeln!(f, "{pad}}}")
+        Ok(())
     }
 }
 
@@ -85,28 +123,23 @@ impl BlockItem<'_> {
     }
 }
 
-/// _AST_ declaration.
+/// _AST_ block.
 #[derive(Debug)]
-pub struct Declaration<'a> {
-    pub ty: Type,
-    pub ident: (String, Token<'a>),
-    pub init: Option<Expression<'a>>,
+pub struct Block<'a> {
+    pub items: Vec<BlockItem<'a>>,
 }
 
-impl Declaration<'_> {
-    #[allow(unused)]
+impl Block<'_> {
     fn fmt_with_indent(&self, f: &mut fmt::Formatter<'_>, indent: usize) -> fmt::Result {
         let pad = "  ".repeat(indent);
-        writeln!(f, "{pad}{self}")
-    }
-}
 
-impl fmt::Display for Declaration<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.init {
-            Some(expr) => write!(f, "{} {:?} = {expr}", self.ty, self.ident.0),
-            None => write!(f, "{} {:?} = <uninit>", self.ty, self.ident.0),
+        writeln!(f, "{pad}Block: {{")?;
+
+        for item in &self.items {
+            item.fmt_with_indent(f, indent + 2)?;
         }
+
+        writeln!(f, "{pad}}}")
     }
 }
 
@@ -329,6 +362,10 @@ pub enum Expression<'a> {
         second: Box<Expression<'a>>,
         third: Box<Expression<'a>>,
     },
+    FnCall {
+        ident: (String, Token<'a>),
+        args: Vec<Expression<'a>>,
+    },
 }
 
 impl fmt::Display for Expression<'_> {
@@ -359,6 +396,18 @@ impl fmt::Display for Expression<'_> {
                 third,
             } => {
                 write!(f, "{cond} ? {second} : {third}")
+            }
+            Expression::FnCall {
+                ident: (ident, _),
+                args,
+            } => {
+                let args_str = args
+                    .iter()
+                    .map(|a| format!("{a}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
+                write!(f, "{ident:?} ({args_str})")
             }
         }
     }
@@ -518,15 +567,17 @@ impl fmt::Display for BinaryOperator {
 pub fn parse_ast<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: std::iter::Peekable<I>,
-) -> Result<AST<'a>> {
+) -> Result<(AST<'a>, SymbolTable)> {
     let ast = parse_program(ctx, iter)?;
 
-    let ast = symbol_resolution(ast, ctx)?;
-    let ast = label_resolution(ast, ctx)?;
-    let ast = ctrl_resolution(ast, ctx)?;
-    let ast = switch_resolution(ast, ctx)?;
+    let (ast, table) = semantics::symbol_resolution(ast, ctx)?;
 
-    Ok(ast)
+    let ast = semantics::type_resolution(ast, ctx, &table)?;
+    let ast = semantics::label_resolution(ast, ctx)?;
+    let ast = semantics::ctrl_resolution(ast, ctx)?;
+    let ast = semantics::switch_resolution(ast, ctx)?;
+
+    Ok((ast, table))
 }
 
 /// Parses an _AST_ program from a `Token` iterator.
@@ -539,16 +590,59 @@ fn parse_program<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     mut iter: std::iter::Peekable<I>,
 ) -> Result<AST<'a>> {
-    let f = parse_function(ctx, &mut iter)?;
+    let mut program = vec![];
 
-    if iter.next().is_some() {
-        return Err(fmt_err!(ctx.program, "expected end of input"));
+    while iter.peek().is_some() {
+        program.push(parse_declaration(ctx, &mut iter)?);
     }
 
-    Ok(AST { program: f })
+    Ok(AST { program })
 }
 
-/// Parses an _AST_ function from a `Token` iterator.
+/// Parses an _AST_ declaration from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ declaration.
+fn parse_declaration<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Declaration<'a>> {
+    let ty = parse_type(ctx, iter)?;
+    let (ident, token) = parse_ident(ctx, iter)?;
+
+    let mut init = None;
+
+    if let Some(tok) = iter.peek().map(Result::as_ref).transpose()? {
+        match &tok.ty {
+            TokenType::Operator(OperatorKind::Assign) => {
+                // Consume the "=" token.
+                let _ = iter.next();
+                init = Some(parse_expression(ctx, iter, 0)?);
+            }
+            TokenType::LParen => {
+                return Ok(Declaration::Fn(parse_function(
+                    ctx,
+                    iter,
+                    Some((ty, ident, token)),
+                )?));
+            }
+            _ => {}
+        }
+    }
+
+    expect_token(ctx, iter, TokenType::Semicolon)?;
+
+    Ok(Declaration::Var {
+        ty,
+        ident: (ident, token),
+        init,
+    })
+}
+
+/// Parses an _AST_ function from a `Token` iterator, optionally accepting a
+/// partial function signature.
 ///
 /// # Errors
 ///
@@ -557,24 +651,116 @@ fn parse_program<'a, I: Iterator<Item = Result<Token<'a>>>>(
 fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
+    sig: Option<(Type, String, Token<'a>)>,
 ) -> Result<Function<'a>> {
-    let ty = parse_type(ctx, iter)?;
-    let (ident, token) = parse_ident(ctx, iter)?;
+    let (ty, ident, token) = if let Some(sig) = sig {
+        sig
+    } else {
+        let ty = parse_type(ctx, iter)?;
+        let (ident, token) = parse_ident(ctx, iter)?;
+
+        (ty, ident, token)
+    };
 
     expect_token(ctx, iter, TokenType::LParen)?;
-    expect_token(ctx, iter, TokenType::Keyword(Reserved::Void))?;
+    let params = parse_params(ctx, iter)?;
     expect_token(ctx, iter, TokenType::RParen)?;
+
+    let fn_ty = Type::Fn {
+        params: params.iter().map(|p| p.ty.clone()).collect(),
+        ret: Box::new(ty),
+    };
+
+    if let Some(tok) = iter.peek().map(Result::as_ref).transpose()?
+        && matches!(tok.ty, TokenType::Semicolon)
+    {
+        // Consume the ";" token.
+        let _ = iter.next();
+
+        return Ok(Function {
+            ty: fn_ty,
+            ident: (ident, token),
+            params,
+            body: None,
+        });
+    }
 
     let body = parse_block(ctx, iter)?;
 
     Ok(Function {
-        ty,
+        ty: fn_ty,
         ident: (ident, token),
-        body,
+        params,
+        body: Some(body),
     })
 }
 
-/// Parse an _AST_ block from a `Token` iterator.
+/// Parses an _AST_ parameter list from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ parameter list.
+fn parse_params<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Vec<Param<'a>>> {
+    let mut params = vec![];
+
+    if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        match token.ty {
+            TokenType::Keyword(Reserved::Void) => {
+                // Consume the "void" token.
+                let _ = iter.next();
+                Ok(params)
+            }
+            TokenType::Keyword(Reserved::Int) => {
+                let ty = parse_type(ctx, iter)?;
+                let (ident, token) = parse_ident(ctx, iter)?;
+
+                params.push(Param {
+                    ty,
+                    ident: (ident, token),
+                });
+
+                while let Some(token) = iter.peek().map(Result::as_ref).transpose()?
+                    && matches!(token.ty, TokenType::Comma)
+                {
+                    // Consume the "," token.
+                    let _ = iter.next();
+
+                    let ty = parse_type(ctx, iter)?;
+                    let (ident, token) = parse_ident(ctx, iter)?;
+
+                    params.push(Param {
+                        ty,
+                        ident: (ident, token),
+                    });
+                }
+
+                Ok(params)
+            }
+            _ => {
+                let tok_str = format!("{token:?}");
+                let line_content = ctx.from_src(token.loc.line_span);
+
+                Err(fmt_token_err!(
+                    token.loc.file_path.display(),
+                    token.loc.line,
+                    token.loc.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "unknown type name '{tok_str}'"
+                ))
+            }
+        }
+    } else {
+        Err(fmt_err!(ctx.program, "expected '<params>' at end of input"))
+    }
+}
+
+/// Parses an _AST_ block from a `Token` iterator.
 ///
 /// # Errors
 ///
@@ -601,7 +787,7 @@ fn parse_block<'a, I: Iterator<Item = Result<Token<'a>>>>(
     Ok(Block { items })
 }
 
-/// Parse an _AST_ block item from a `Token` iterator.
+/// Parses an _AST_ block item from a `Token` iterator.
 ///
 /// # Errors
 ///
@@ -624,43 +810,7 @@ fn parse_block_item<'a, I: Iterator<Item = Result<Token<'a>>>>(
     }
 }
 
-/// Parse an _AST_ declaration from a `Token` iterator.
-///
-/// # Errors
-///
-/// Returns an error if a token is invalid or the token sequence does not form
-/// a valid _AST_ declaration.
-fn parse_declaration<'a, I: Iterator<Item = Result<Token<'a>>>>(
-    ctx: &Context<'_>,
-    iter: &mut std::iter::Peekable<I>,
-) -> Result<Declaration<'a>> {
-    let ty = parse_type(ctx, iter)?;
-    let (ident, token) = parse_ident(ctx, iter)?;
-
-    let mut init = None;
-
-    if let Some(tok) = iter.peek().map(Result::as_ref).transpose()? {
-        #[allow(clippy::single_match)]
-        match &tok.ty {
-            TokenType::Operator(OperatorKind::Assign) => {
-                // Consume the "=" token.
-                let _ = iter.next();
-                init = Some(parse_expression(ctx, iter, 0)?);
-            }
-            _ => {}
-        }
-    }
-
-    expect_token(ctx, iter, TokenType::Semicolon)?;
-
-    Ok(Declaration {
-        ty,
-        ident: (ident, token),
-        init,
-    })
-}
-
-/// Parse an _AST_ `for` statement initial clause from a `Token` iterator.
+/// Parses an _AST_ `for` statement initial clause from a `Token` iterator.
 ///
 /// # Errors
 ///
@@ -671,15 +821,32 @@ fn parse_for_init<'a, I: Iterator<Item = Result<Token<'a>>>>(
     iter: &mut std::iter::Peekable<I>,
 ) -> Result<ForInit<'a>> {
     if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
-        #[allow(clippy::single_match_else)]
-        match token.ty {
-            TokenType::Keyword(Reserved::Int) => Ok(ForInit::Decl(parse_declaration(ctx, iter)?)),
-            _ => {
-                let expr = parse_opt_expression(ctx, iter, TokenType::Semicolon)?;
-                expect_token(ctx, iter, TokenType::Semicolon)?;
+        if matches!(token.ty, TokenType::Keyword(Reserved::Int)) {
+            match parse_declaration(ctx, iter)? {
+                var @ Declaration::Var { .. } => Ok(ForInit::Decl(var)),
+                Declaration::Fn(f) => {
+                    let token = &f.ident.1;
 
-                Ok(ForInit::Expr(expr))
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.loc.line_span);
+
+                    Err(fmt_token_err!(
+                        token.loc.file_path.display(),
+                        token.loc.line,
+                        token.loc.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "declaration of non-variable '{tok_str}' in 'for' loop initial declaration"
+                    ))
+                }
             }
+        } else {
+            let expr = parse_opt_expression(ctx, iter, TokenType::Semicolon)?;
+
+            expect_token(ctx, iter, TokenType::Semicolon)?;
+
+            Ok(ForInit::Expr(expr))
         }
     } else {
         Err(fmt_err!(
@@ -1148,7 +1315,6 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
             }
             TokenType::Ident(s) => {
                 if let Some(tok) = iter.peek().map(Result::as_ref).transpose()? {
-                    #[allow(clippy::single_match)]
                     match &tok.ty {
                         TokenType::Operator(OperatorKind::Increment | OperatorKind::Decrement) => {
                             let unop = ty_to_unop(&tok.ty).expect(
@@ -1164,6 +1330,18 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                                     ident: (s.to_string(), token),
                                 }),
                                 is_prefix: false,
+                            });
+                        }
+                        TokenType::LParen => {
+                            // Consume the "(" token.
+                            let _ = iter.next();
+
+                            let args = parse_arguments(ctx, iter)?;
+                            expect_token(ctx, iter, TokenType::RParen)?;
+
+                            return Ok(Expression::FnCall {
+                                ident: (s.to_string(), token),
+                                args,
                             });
                         }
                         _ => {}
@@ -1289,6 +1467,43 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
         }
     } else {
         Err(fmt_err!(ctx.program, "expected '<factor>' at end of input"))
+    }
+}
+
+/// Parses an _AST_ argument list from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// a valid _AST_ argument list.
+fn parse_arguments<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<Vec<Expression<'a>>> {
+    let mut args = vec![];
+
+    if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        if token.ty != TokenType::RParen {
+            let expr = parse_expression(ctx, iter, 0)?;
+            args.push(expr);
+
+            while let Some(token) = iter.peek().map(Result::as_ref).transpose()?
+                && token.ty == TokenType::Comma
+            {
+                // Consume the "," token.
+                let _ = iter.next();
+
+                let expr = parse_expression(ctx, iter, 0)?;
+                args.push(expr);
+            }
+        }
+
+        Ok(args)
+    } else {
+        Err(fmt_err!(
+            ctx.program,
+            "expected ')' or '<expr>' at end of input"
+        ))
     }
 }
 

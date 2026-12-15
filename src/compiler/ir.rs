@@ -179,7 +179,7 @@ struct TACBuilder<'a> {
     fn_ident: &'a str,
 }
 
-impl TACBuilder<'_> {
+impl<'a> TACBuilder<'a> {
     /// Generates a unique temporary variable identifier.
     fn new_tmp(&mut self) -> String {
         // The `.` separator prevents collisions with user-defined identifiers.
@@ -197,6 +197,15 @@ impl TACBuilder<'_> {
 
         label
     }
+
+    const fn reset(&mut self, ident: &'a str) {
+        // NOTE: `ident` alone ensures the uniqueness of each generated
+        // temporary and label, counts can be reset.
+        self.tmp_count = 0;
+        self.label_count = 0;
+
+        self.fn_ident = ident;
+    }
 }
 
 /// Generates an intermediate representation (_IR_) from an abstract syntax tree
@@ -207,10 +216,24 @@ impl TACBuilder<'_> {
 /// Panics if the _AST_ is malformed.
 #[must_use]
 pub fn generate_ir<'a>(ast: &'a ast::AST<'_>) -> IR<'a> {
+    let mut program = None;
     let mut builder = TACBuilder::default();
 
+    for decl in &ast.program {
+        match decl {
+            ast::Declaration::Var { .. } => todo!(),
+            ast::Declaration::Fn(f) => {
+                if f.body.is_some() {
+                    builder.reset(&f.ident.0);
+
+                    program = Some(generate_ir_function(f, &mut builder));
+                }
+            }
+        }
+    }
+
     IR {
-        program: generate_ir_function(&ast.program, &mut builder),
+        program: program.expect("should encounter main function"),
     }
 }
 
@@ -448,13 +471,13 @@ fn generate_ir_function<'a>(
     }
 
     fn process_declaration<'a>(decl: &'a ast::Declaration<'_>, builder: &mut TACBuilder<'a>) {
-        let ast::Declaration {
+        if let ast::Declaration::Var {
             ident: (ident, _),
             init,
             ..
-        } = decl;
-
-        if let Some(init) = &init {
+        } = decl
+            && let Some(init) = &init
+        {
             let val = generate_ir_value(init, builder);
 
             builder.instructions.push(Instruction::Copy {
@@ -466,9 +489,13 @@ fn generate_ir_function<'a>(
         }
     }
 
-    builder.fn_ident = &f.ident.0;
+    let ident = f.ident.0.as_str();
+    let body = &f
+        .body
+        .as_ref()
+        .expect("IR must not be generated for function declarations");
 
-    process_block(&f.body, builder);
+    process_block(body, builder);
 
     // _C17_ 5.1.2.2.3
     //
@@ -486,8 +513,6 @@ fn generate_ir_function<'a>(
     builder
         .instructions
         .push(Instruction::Return(Value::Constant(ConstantValue::Int(0))));
-
-    let ident = f.ident.0.as_str();
 
     Function {
         body: mem::take(&mut builder.instructions),
@@ -738,5 +763,6 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
 
             dst
         }
+        ast::Expression::FnCall { .. } => todo!(),
     }
 }

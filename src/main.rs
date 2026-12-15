@@ -93,28 +93,31 @@ fn main() {
             }
         }
         "ast" => {
-            let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
-                eprintln!("{err}");
-                process::exit(1);
-            });
+            let (ast, _) =
+                compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+                    eprintln!("{err}");
+                    process::exit(1);
+                });
 
             print!("{ast}");
         }
         "ir" => {
-            let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
-                eprintln!("{err}");
-                process::exit(1);
-            });
+            let (ast, _) =
+                compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+                    eprintln!("{err}");
+                    process::exit(1);
+                });
 
             let ir = compiler::ir::generate_ir(&ast);
 
             print!("{ir}");
         }
         "mir" => {
-            let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
-                eprintln!("{err}");
-                process::exit(1);
-            });
+            let (ast, _) =
+                compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+                    eprintln!("{err}");
+                    process::exit(1);
+                });
 
             let ir = compiler::ir::generate_ir(&ast);
             let mir = compiler::targets::x86_64::generate_mir(&ir);
@@ -122,10 +125,11 @@ fn main() {
             print!("{mir}");
         }
         stage => {
-            let ast = compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
-                eprintln!("{err}");
-                process::exit(1);
-            });
+            let (ast, _) =
+                compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+                    eprintln!("{err}");
+                    process::exit(1);
+                });
 
             let ir = compiler::ir::generate_ir(&ast);
             let mir = compiler::targets::x86_64::generate_mir(&ir);

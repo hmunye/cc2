@@ -36,7 +36,6 @@ impl Scope {
             .expect("scope stack must not be empty")
     }
 
-    #[allow(unused)]
     pub fn reset_to_file_scope(&mut self) {
         // NOTE: `FILE_SCOPE` always remains active.
         self.active_scopes.truncate(1);

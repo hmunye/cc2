@@ -5,3 +5,5 @@
 
 pub mod ast;
 pub mod semantics;
+
+pub use semantics::SymbolTable;

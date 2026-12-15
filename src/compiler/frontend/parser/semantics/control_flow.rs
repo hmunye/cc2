@@ -4,7 +4,9 @@
 //! constructs and validates the usage of `break`/`continue` statements within
 //! each function scope.
 
-use crate::compiler::frontend::ast::{AST, Block, BlockItem, LabeledStatement, Statement};
+use crate::compiler::frontend::ast::{
+    AST, Block, BlockItem, Declaration, LabeledStatement, Statement,
+};
 use crate::{Context, Result, fmt_token_err};
 
 /// Type of escapable control-flow construct.
@@ -84,7 +86,14 @@ impl<'a> CtrlResolver<'a> {
 /// Returns an error if the _AST_ contains semantic violations.
 pub fn ctrl_resolution<'a>(mut ast: AST<'a>, ctx: &Context<'_>) -> Result<AST<'a>> {
     let mut resolver = CtrlResolver::default();
-    resolve_block(&mut ast.program.body, ctx, &mut resolver)?;
+
+    for decl in &mut ast.program {
+        if let Declaration::Fn(f) = decl
+            && let Some(body) = &mut f.body
+        {
+            resolve_block(body, ctx, &mut resolver)?;
+        }
+    }
 
     Ok(ast)
 }
