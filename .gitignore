@@ -3,3 +3,5 @@
 *.c
 *.s
 a.out
+
+!hello_world.c
