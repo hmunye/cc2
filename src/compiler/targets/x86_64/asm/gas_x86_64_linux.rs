@@ -27,20 +27,20 @@ pub fn emit_assembly(
         ctx.in_path.display()
     )?;
 
-    let f = &mir.program;
+    for f in &mir.program {
+        // `.globl` exports the function symbol. `.type` identifies the symbol as a
+        // function in the _ELF_ symbol table.
+        writeln!(
+            &mut writer,
+            "\t.globl\t{label}\n\t.type\t{label}, @function\n{label}:",
+            label = f.label
+        )?;
 
-    // `.globl` exports the function symbol. `.type` identifies the symbol as a
-    // function in the _ELF_ symbol table.
-    writeln!(
-        &mut writer,
-        "\t.globl\t{label}\n\t.type\t{label}, @function\n{label}:",
-        label = f.label
-    )?;
+        emit_asm_function(f, &mut writer)?;
 
-    emit_asm_function(f, &mut writer)?;
-
-    // `.size` records the function's size in bytes in the _ELF_ symbol table.
-    writeln!(&mut writer, "\t.size\t{label}, .-{label}", label = f.label)?;
+        // `.size` records the function's size in bytes in the _ELF_ symbol table.
+        writeln!(&mut writer, "\t.size\t{label}, .-{label}", label = f.label)?;
+    }
 
     // `.note.GNU-stack` marks the object file as not requiring an executable
     // stack (Linux).

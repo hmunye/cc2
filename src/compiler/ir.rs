@@ -12,13 +12,18 @@ use crate::compiler::frontend::types::ConstantValue;
 /// Intermediate Representation (_IR_).
 #[derive(Debug)]
 pub struct IR<'a> {
-    pub program: Function<'a>,
+    pub program: Vec<Function<'a>>,
 }
 
 impl fmt::Display for IR<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Program")?;
-        writeln!(f, "{:4}{}", "", self.program)
+
+        for func in &self.program {
+            writeln!(f, "{:4}{func}", "")?;
+        }
+
+        Ok(())
     }
 }
 
@@ -26,12 +31,13 @@ impl fmt::Display for IR<'_> {
 #[derive(Debug)]
 pub struct Function<'a> {
     pub ident: &'a str,
+    pub params: Vec<&'a str>,
     pub body: Vec<Instruction<'a>>,
 }
 
 impl fmt::Display for Function<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let params = "void";
+        let params = self.params.join(", ");
 
         writeln!(f, "Fn {:?}({params})", self.ident)?;
 
@@ -72,6 +78,11 @@ pub enum Instruction<'a> {
         target: String,
     },
     Label(String),
+    FnCall {
+        ident: &'a str,
+        args: Vec<Value<'a>>,
+        dst: Value<'a>,
+    },
 }
 
 impl fmt::Display for Instruction<'_> {
@@ -149,6 +160,26 @@ impl fmt::Display for Instruction<'_> {
                 )
             }
             Instruction::Label(label) => write!(f, "{:<17}{:?}", "Label", label),
+            Instruction::FnCall { ident, args, dst } => {
+                let len = ident.len();
+
+                let max_width: usize = 32;
+                let width = max_width.saturating_sub(len + 2);
+
+                let args_str = args
+                    .iter()
+                    .map(|a| format!("{a}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+
+                write!(
+                    f,
+                    "{:<17}{ident:?} {:>width$}  {dst}  args: ({args_str})",
+                    "FnCall",
+                    "->",
+                    width = width
+                )
+            }
         }
     }
 }
@@ -216,7 +247,7 @@ impl<'a> TACBuilder<'a> {
 /// Panics if the _AST_ is malformed.
 #[must_use]
 pub fn generate_ir<'a>(ast: &'a ast::AST<'_>) -> IR<'a> {
-    let mut program = None;
+    let mut program = vec![];
     let mut builder = TACBuilder::default();
 
     for decl in &ast.program {
@@ -225,16 +256,13 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>) -> IR<'a> {
             ast::Declaration::Fn(f) => {
                 if f.body.is_some() {
                     builder.reset(&f.ident.0);
-
-                    program = Some(generate_ir_function(f, &mut builder));
+                    program.push(generate_ir_function(f, &mut builder));
                 }
             }
         }
     }
 
-    IR {
-        program: program.expect("should encounter main function"),
-    }
+    IR { program }
 }
 
 /// Generates an _IR_ function from an _AST_ function.
@@ -490,6 +518,12 @@ fn generate_ir_function<'a>(
     }
 
     let ident = f.ident.0.as_str();
+    let params = f
+        .params
+        .iter()
+        .map(|param| param.ident.0.as_str())
+        .collect::<Vec<_>>();
+
     let body = &f
         .body
         .as_ref()
@@ -517,6 +551,7 @@ fn generate_ir_function<'a>(
     Function {
         body: mem::take(&mut builder.instructions),
         ident,
+        params,
     }
 }
 
@@ -763,6 +798,26 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
 
             dst
         }
-        ast::Expression::FnCall { .. } => todo!(),
+        ast::Expression::FnCall {
+            ident: (ident, _),
+            args,
+        } => {
+            let tmp = builder.new_tmp();
+            let mut ir_args = Vec::with_capacity(args.len());
+
+            let dst = Value::Var {
+                ident: Cow::Owned(tmp),
+            };
+
+            ir_args.extend(args.iter().map(|expr| generate_ir_value(expr, builder)));
+
+            builder.instructions.push(Instruction::FnCall {
+                ident: ident.as_str(),
+                args: ir_args,
+                dst: dst.clone(),
+            });
+
+            dst
+        }
     }
 }

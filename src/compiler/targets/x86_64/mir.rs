@@ -15,13 +15,18 @@ use crate::compiler::ir::{self, IR};
 /// x86-64 Machine Intermediate Representation (_MIR_).
 #[derive(Debug)]
 pub struct MIRx86<'a> {
-    pub program: Function<'a>,
+    pub program: Vec<Function<'a>>,
 }
 
 impl fmt::Display for MIRx86<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Program")?;
-        writeln!(f, "{:4}{}", "", self.program)
+
+        for func in &self.program {
+            writeln!(f, "{:4}{func}", "")?;
+        }
+
+        Ok(())
     }
 }
 
@@ -242,18 +247,25 @@ pub enum BinaryOperator {
 /// intermediate representation (_IR_).
 #[must_use]
 pub fn generate_mir<'a>(ir: &'a IR<'_>) -> MIRx86<'a> {
-    let mut mir = MIRx86 {
-        program: generate_mir_function(&ir.program),
-    };
+    let mut program = Vec::with_capacity(ir.program.len());
 
-    let instructions = &mut mir.program.instructions;
-    let stack_size = resolve_symbols(instructions);
+    for f in &ir.program {
+        program.push(generate_mir_function(f));
+    }
 
-    legalize_instructions(instructions);
+    let mut mir = MIRx86 { program };
 
-    if stack_size > 0 {
-        // NOTE: O(n) time complexity.
-        instructions.insert(0, Instruction::StackAllocate(stack_size));
+    for f in &mut mir.program {
+        let instructions = &mut f.instructions;
+
+        let stack_size = resolve_symbols(instructions);
+
+        legalize_instructions(instructions);
+
+        if stack_size > 0 {
+            // NOTE: O(n) time complexity.
+            instructions.insert(0, Instruction::StackAllocate(stack_size));
+        }
     }
 
     mir
@@ -417,6 +429,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
             ir::Instruction::Label(label) => {
                 instructions.push(Instruction::Label(label.as_str()));
             }
+            ir::Instruction::FnCall { .. } => todo!(),
         }
     }
 
