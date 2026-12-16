@@ -749,6 +749,10 @@ fn parse_params<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 let _ = iter.next();
                 Ok(params)
             }
+            TokenType::RParen => {
+                // NOTE: Not consuming the ")" token.
+                Ok(params)
+            }
             TokenType::Keyword(Reserved::Int) => {
                 let ty = parse_type(ctx, iter)?;
                 let (ident, token) = parse_ident(ctx, iter)?;
