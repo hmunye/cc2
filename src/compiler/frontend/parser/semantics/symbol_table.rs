@@ -59,7 +59,7 @@ pub enum SymbolState {
     /// variables).
     Defined,
     /// Fully defined with constant initializer (e.g., static storage duration).
-    Initial(StaticInit),
+    Initialized(StaticInit),
 }
 
 impl SymbolState {
@@ -75,10 +75,10 @@ impl SymbolState {
             (self, new),
             (
                 SymbolState::Declared,
-                SymbolState::Tentative | SymbolState::Defined | SymbolState::Initial(_),
+                SymbolState::Tentative | SymbolState::Defined | SymbolState::Initialized(_),
             ) | (
                 SymbolState::Tentative,
-                SymbolState::Defined | SymbolState::Initial(_)
+                SymbolState::Defined | SymbolState::Initialized(_)
             )
         )
     }

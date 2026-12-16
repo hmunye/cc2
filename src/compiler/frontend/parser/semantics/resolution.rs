@@ -295,7 +295,7 @@ fn resolve_variable(
         let state = if duration == Some(StorageDuration::Static) {
             if let Some(init) = init {
                 if let Expression::Constant(v) = init {
-                    SymbolState::Initial(StaticInit::from(*v))
+                    SymbolState::Initialized(StaticInit::from(*v))
                 } else {
                     let tok_str = format!("{token:?}");
                     let line_content = ctx.from_src(token.loc.line_span);

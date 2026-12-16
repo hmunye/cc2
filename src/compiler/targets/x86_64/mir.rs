@@ -267,26 +267,31 @@ pub enum BinaryOperator {
 pub fn generate_mir<'a>(ir: &'a IR<'_>) -> MIRx86<'a> {
     let mut program = Vec::with_capacity(ir.program.len());
 
-    for f in &ir.program {
-        let mut mir_f = generate_mir_function(f);
+    for item in &ir.program {
+        match item {
+            ir::Item::Fn(f) => {
+                let mut mir_f = generate_mir_function(f);
 
-        let instructions = &mut mir_f.instructions;
+                let instructions = &mut mir_f.instructions;
 
-        let stack_size = resolve_symbols(instructions);
-        let padding = if stack_size & 0xF != 0 {
-            16 - (stack_size & 0xF)
-        } else {
-            0
-        };
+                let stack_size = resolve_symbols(instructions);
+                let padding = if stack_size & 0xF != 0 {
+                    16 - (stack_size & 0xF)
+                } else {
+                    0
+                };
 
-        legalize_instructions(instructions);
+                legalize_instructions(instructions);
 
-        if stack_size + padding > 0 {
-            // NOTE: O(n) time complexity.
-            instructions.insert(0, Instruction::StackAllocate(stack_size + padding));
+                if stack_size + padding > 0 {
+                    // NOTE: O(n) time complexity.
+                    instructions.insert(0, Instruction::StackAllocate(stack_size + padding));
+                }
+
+                program.push(mir_f);
+            }
+            ir::Item::Static { .. } => todo!(),
         }
-
-        program.push(mir_f);
     }
 
     MIRx86 { program }

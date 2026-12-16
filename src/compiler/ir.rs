@@ -6,24 +6,56 @@
 use std::borrow::Cow;
 use std::{fmt, mem};
 
-use crate::compiler::frontend::ast::{self, BinaryOperator, UnaryOperator};
-use crate::compiler::frontend::types::ConstantValue;
+use crate::compiler::frontend::ast::{self, BinaryOperator, StorageClass, UnaryOperator};
+use crate::compiler::frontend::parser::SymbolTable;
+use crate::compiler::frontend::parser::semantics::{
+    Linkage, StaticInit, StorageDuration, SymbolState,
+};
+use crate::compiler::frontend::types::{ConstantValue, Type};
 
 /// Intermediate Representation (_IR_).
 #[derive(Debug)]
 pub struct IR<'a> {
-    pub program: Vec<Function<'a>>,
+    pub program: Vec<Item<'a>>,
 }
 
 impl fmt::Display for IR<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Program")?;
 
-        for func in &self.program {
-            writeln!(f, "{:4}{func}", "")?;
+        for item in &self.program {
+            writeln!(f, "{:4}{item}", "")?;
         }
 
         Ok(())
+    }
+}
+
+/// _IR_ top-level construct.
+#[derive(Debug)]
+pub enum Item<'a> {
+    Fn(Function<'a>),
+    Static {
+        ident: &'a str,
+        init: StaticInit,
+        is_global: bool,
+    },
+}
+
+impl fmt::Display for Item<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Item::Fn(func) => write!(f, "{func}"),
+            Item::Static {
+                ident,
+                init,
+                is_global,
+            } => write!(
+                f,
+                "Static ({}) {ident:?} = {init}",
+                if *is_global { "G" } else { "L" }
+            ),
+        }
     }
 }
 
@@ -33,13 +65,19 @@ pub struct Function<'a> {
     pub ident: &'a str,
     pub params: Vec<&'a str>,
     pub body: Vec<Instruction<'a>>,
+    pub is_global: bool,
 }
 
 impl fmt::Display for Function<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let params = self.params.join(", ");
 
-        writeln!(f, "Fn {:?}({params})", self.ident)?;
+        writeln!(
+            f,
+            "Fn ({}) {:?}({params})",
+            if self.is_global { "G" } else { "L" },
+            self.ident
+        )?;
 
         for inst in &self.body {
             writeln!(f, "{:8}{inst}", "")?;
@@ -208,6 +246,7 @@ struct TACBuilder<'a> {
     tmp_count: usize,
     label_count: usize,
     fn_ident: &'a str,
+    statics: Vec<&'a str>,
 }
 
 impl<'a> TACBuilder<'a> {
@@ -246,20 +285,71 @@ impl<'a> TACBuilder<'a> {
 ///
 /// Panics if the _AST_ is malformed.
 #[must_use]
-pub fn generate_ir<'a>(ast: &'a ast::AST<'_>) -> IR<'a> {
+pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a> {
     let mut program = vec![];
     let mut builder = TACBuilder::default();
 
     for decl in &ast.program {
         match decl {
-            ast::Declaration::Var { .. } => todo!(),
+            ast::Declaration::Var {
+                ident: (ident, _), ..
+            } => {
+                let info = table.get_mut(ident).expect(
+                    "semantic analysis guarantees that the identifier is in the symbol table",
+                );
+
+                if info.is_emitted {
+                    continue;
+                }
+
+                info.is_emitted = true;
+
+                let init = match info.state {
+                    SymbolState::Initialized(i) => i,
+                    SymbolState::Tentative => match info.ty {
+                        Type::Int => StaticInit::Int(0),
+                        Type::Fn { .. } => unreachable!(),
+                    },
+                    // `extern` declaration at file-scope.
+                    _ => continue,
+                };
+
+                program.push(Item::Static {
+                    ident,
+                    init,
+                    is_global: info.linkage == Some(Linkage::External),
+                });
+            }
             ast::Declaration::Fn(f) => {
                 if f.body.is_some() {
                     builder.reset(&f.ident.0);
-                    program.push(generate_ir_function(f, &mut builder));
+                    program.push(Item::Fn(generate_ir_function(f, &mut builder, table)));
                 }
             }
         }
+    }
+
+    program.reserve(builder.statics.len());
+
+    for ident in builder.statics {
+        let info = table
+            .get(ident)
+            .expect("semantic analysis guarantees that the identifier is in the symbol table");
+
+        let init = match info.state {
+            SymbolState::Initialized(i) => i,
+            SymbolState::Defined => match info.ty {
+                Type::Int => StaticInit::Int(0),
+                Type::Fn { .. } => unreachable!(),
+            },
+            _ => panic!("block-scope static declarations should be defined"),
+        };
+
+        program.push(Item::Static {
+            ident,
+            init,
+            is_global: false,
+        });
     }
 
     IR { program }
@@ -269,17 +359,26 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>) -> IR<'a> {
 fn generate_ir_function<'a>(
     f: &'a ast::Function<'_>,
     builder: &mut TACBuilder<'a>,
+    table: &SymbolTable,
 ) -> Function<'a> {
-    fn process_block<'a>(block: &'a ast::Block<'_>, builder: &mut TACBuilder<'a>) {
+    fn process_block<'a>(
+        block: &'a ast::Block<'_>,
+        builder: &mut TACBuilder<'a>,
+        table: &SymbolTable,
+    ) {
         for item in &block.items {
             match item {
-                ast::BlockItem::Stmt(stmt) => process_statement(stmt, builder),
-                ast::BlockItem::Decl(decl) => process_declaration(decl, builder),
+                ast::BlockItem::Stmt(stmt) => process_statement(stmt, builder, table),
+                ast::BlockItem::Decl(decl) => process_declaration(decl, builder, table),
             }
         }
     }
 
-    fn process_statement<'a>(stmt: &'a ast::Statement<'_>, builder: &mut TACBuilder<'a>) {
+    fn process_statement<'a>(
+        stmt: &'a ast::Statement<'_>,
+        builder: &mut TACBuilder<'a>,
+        table: &SymbolTable,
+    ) {
         match stmt {
             ast::Statement::Return(expr) => {
                 let val = generate_ir_value(expr, builder);
@@ -304,32 +403,32 @@ fn generate_ir_function<'a>(
                         target: else_lbl.clone(),
                     });
 
-                    process_statement(then, builder);
+                    process_statement(then, builder, table);
 
                     builder.instructions.extend([
                         Instruction::Jump(e_lbl.clone()),
                         Instruction::Label(else_lbl),
                     ]);
 
-                    process_statement(stmt, builder);
+                    process_statement(stmt, builder, table);
                 } else {
                     builder.instructions.push(Instruction::JumpIfZero {
                         cond,
                         target: e_lbl.clone(),
                     });
 
-                    process_statement(then, builder);
+                    process_statement(then, builder, table);
                 }
 
                 builder.instructions.push(Instruction::Label(e_lbl));
             }
-            ast::Statement::Compound(block) => process_block(block, builder),
+            ast::Statement::Compound(block) => process_block(block, builder, table),
             ast::Statement::Label(label_stmt) => match label_stmt {
                 ast::LabeledStatement::Label { label, stmt, .. }
                 | ast::LabeledStatement::Case { label, stmt, .. }
                 | ast::LabeledStatement::Default { label, stmt, .. } => {
                     builder.instructions.push(Instruction::Label(label.clone()));
-                    process_statement(stmt, builder);
+                    process_statement(stmt, builder, table);
                 }
             },
             ast::Statement::Goto { target, .. } => {
@@ -354,7 +453,7 @@ fn generate_ir_function<'a>(
                     .instructions
                     .push(Instruction::Label(start_label.clone()));
 
-                process_statement(stmt, builder);
+                process_statement(stmt, builder, table);
 
                 builder.instructions.push(Instruction::Label(cont_label));
 
@@ -383,7 +482,7 @@ fn generate_ir_function<'a>(
                     target: break_label.clone(),
                 });
 
-                process_statement(stmt, builder);
+                process_statement(stmt, builder, table);
 
                 builder.instructions.extend([
                     Instruction::Jump(cont_label),
@@ -398,7 +497,7 @@ fn generate_ir_function<'a>(
                 label,
             } => {
                 match &**init {
-                    ast::ForInit::Decl(decl) => process_declaration(decl, builder),
+                    ast::ForInit::Decl(decl) => process_declaration(decl, builder, table),
                     ast::ForInit::Expr(opt_expr) => {
                         if let Some(expr) = opt_expr {
                             let _ = generate_ir_value(expr, builder);
@@ -429,7 +528,7 @@ fn generate_ir_function<'a>(
                     });
                 }
 
-                process_statement(stmt, builder);
+                process_statement(stmt, builder, table);
 
                 builder.instructions.push(Instruction::Label(cont_label));
 
@@ -489,7 +588,7 @@ fn generate_ir_function<'a>(
                             .push(Instruction::Jump(break_label.clone()));
                     }
 
-                    process_statement(stmt, builder);
+                    process_statement(stmt, builder, table);
 
                     builder.instructions.push(Instruction::Label(break_label));
                 }
@@ -498,22 +597,45 @@ fn generate_ir_function<'a>(
         }
     }
 
-    fn process_declaration<'a>(decl: &'a ast::Declaration<'_>, builder: &mut TACBuilder<'a>) {
+    fn process_declaration<'a>(
+        decl: &'a ast::Declaration<'_>,
+        builder: &mut TACBuilder<'a>,
+        table: &SymbolTable,
+    ) {
         if let ast::Declaration::Var {
+            specs,
             ident: (ident, _),
             init,
-            ..
         } = decl
-            && let Some(init) = &init
         {
-            let val = generate_ir_value(init, builder);
+            if specs.storage == Some(StorageClass::Extern) {
+                return;
+            }
 
-            builder.instructions.push(Instruction::Copy {
-                src: val,
-                dst: Value::Var {
-                    ident: Cow::Borrowed(ident),
-                },
-            });
+            let info = table
+                .get(ident)
+                .expect("semantic analysis guarantees that the identifier is in the symbol table");
+
+            match info.duration {
+                Some(StorageDuration::Static) => {
+                    builder.statics.push(ident.as_str());
+                }
+                Some(StorageDuration::Automatic) => {
+                    if let Some(init) = &init {
+                        let val = generate_ir_value(init, builder);
+
+                        builder.instructions.push(Instruction::Copy {
+                            src: val,
+                            dst: Value::Var {
+                                ident: Cow::Borrowed(ident),
+                            },
+                        });
+                    }
+                }
+                None => {
+                    panic!("block-scope variables should have a storage duration");
+                }
+            }
         }
     }
 
@@ -529,7 +651,7 @@ fn generate_ir_function<'a>(
         .as_ref()
         .expect("IR must not be generated for function declarations");
 
-    process_block(body, builder);
+    process_block(body, builder, table);
 
     // _C17_ 5.1.2.2.3
     //
@@ -548,10 +670,15 @@ fn generate_ir_function<'a>(
         .instructions
         .push(Instruction::Return(Value::Constant(ConstantValue::Int(0))));
 
+    let info = table
+        .get(ident)
+        .expect("semantic analysis guarantees that the identifier is in the symbol table");
+
     Function {
         body: mem::take(&mut builder.instructions),
         ident,
         params,
+        is_global: info.linkage == Some(Linkage::External),
     }
 }
 

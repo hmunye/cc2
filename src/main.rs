@@ -102,36 +102,36 @@ fn main() {
             print!("{ast}");
         }
         "ir" => {
-            let (ast, _) =
-                compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+            let (ast, mut table) = compiler::frontend::parse_ast(&ctx, lexer.peekable())
+                .unwrap_or_else(|err| {
                     eprintln!("{err}");
                     process::exit(1);
                 });
 
-            let ir = compiler::ir::generate_ir(&ast);
+            let ir = compiler::ir::generate_ir(&ast, &mut table);
 
             print!("{ir}");
         }
         "mir" => {
-            let (ast, _) =
-                compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+            let (ast, mut table) = compiler::frontend::parse_ast(&ctx, lexer.peekable())
+                .unwrap_or_else(|err| {
                     eprintln!("{err}");
                     process::exit(1);
                 });
 
-            let ir = compiler::ir::generate_ir(&ast);
+            let ir = compiler::ir::generate_ir(&ast, &mut table);
             let mir = compiler::targets::x86_64::generate_mir(&ir);
 
             print!("{mir}");
         }
         stage => {
-            let (ast, _) =
-                compiler::frontend::parse_ast(&ctx, lexer.peekable()).unwrap_or_else(|err| {
+            let (ast, mut table) = compiler::frontend::parse_ast(&ctx, lexer.peekable())
+                .unwrap_or_else(|err| {
                     eprintln!("{err}");
                     process::exit(1);
                 });
 
-            let ir = compiler::ir::generate_ir(&ast);
+            let ir = compiler::ir::generate_ir(&ast, &mut table);
             let mir = compiler::targets::x86_64::generate_mir(&ir);
 
             let writer: Box<dyn Write> = if stage == "asm" {
