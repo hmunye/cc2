@@ -5,6 +5,7 @@
 
 use crate::compiler::frontend::ast::{
     AST, Block, BlockItem, Declaration, Expression, ForInit, Function, LabeledStatement, Statement,
+    StorageClass,
 };
 use crate::compiler::frontend::parser::SymbolTable;
 use crate::compiler::frontend::types::Type;
@@ -19,10 +20,10 @@ use crate::{Context, Result, fmt_token_err};
 pub fn type_resolution<'a>(
     mut ast: AST<'a>,
     ctx: &Context<'_>,
-    sym: &SymbolTable,
+    table: &SymbolTable,
 ) -> Result<AST<'a>> {
     for decl in &mut ast.program {
-        resolve_declaration(decl, ctx, sym)?;
+        resolve_declaration(decl, ctx, table, true)?;
     }
 
     Ok(ast)
@@ -31,26 +32,47 @@ pub fn type_resolution<'a>(
 fn resolve_declaration(
     decl: &mut Declaration<'_>,
     ctx: &Context<'_>,
-    sym: &SymbolTable,
+    table: &SymbolTable,
+    is_file_scope: bool,
 ) -> Result<()> {
     match decl {
-        var @ Declaration::Var { .. } => resolve_variable(var, ctx, sym),
-        Declaration::Fn(f) => resolve_function(f, ctx, sym),
+        var @ Declaration::Var { .. } => resolve_variable(var, ctx, table, is_file_scope),
+        Declaration::Fn(f) => resolve_function(f, ctx, table),
     }
 }
 
-fn resolve_variable(var: &mut Declaration<'_>, ctx: &Context<'_>, sym: &SymbolTable) -> Result<()> {
+fn resolve_variable(
+    var: &mut Declaration<'_>,
+    ctx: &Context<'_>,
+    table: &SymbolTable,
+    is_file_scope: bool,
+) -> Result<()> {
     if let Declaration::Var {
-        ty,
+        specs,
         ident: (ident, token),
         init,
     } = var
     {
-        let entry = sym
+        if specs.storage == Some(StorageClass::Extern) && !is_file_scope && init.is_some() {
+            let tok_str = format!("{token:?}");
+            let line_content = ctx.from_src(token.loc.line_span);
+
+            return Err(fmt_token_err!(
+                token.loc.file_path.display(),
+                token.loc.line,
+                token.loc.col,
+                tok_str,
+                tok_str.len() - 1,
+                line_content,
+                "'{tok_str}' has both 'extern' and initializer",
+            ));
+        }
+
+        let entry = table
             .get(ident)
             .expect("identifier should be in symbol table after symbol resolution");
 
-        if &entry.ty != ty {
+        if entry.ty != specs.ty {
             let tok_str = format!("{token:?}");
             let line_content = ctx.from_src(token.loc.line_span);
 
@@ -66,26 +88,26 @@ fn resolve_variable(var: &mut Declaration<'_>, ctx: &Context<'_>, sym: &SymbolTa
         }
 
         if let Some(init) = init {
-            resolve_expression(init, ctx, sym)?;
+            resolve_expression(init, ctx, table)?;
         }
     }
 
     Ok(())
 }
 
-fn resolve_function(f: &mut Function<'_>, ctx: &Context<'_>, sym: &SymbolTable) -> Result<()> {
+fn resolve_function(f: &mut Function<'_>, ctx: &Context<'_>, table: &SymbolTable) -> Result<()> {
     let Function {
-        ty,
+        specs,
         ident: (ident, token),
         body,
         ..
     } = f;
 
-    let entry = sym
+    let entry = table
         .get(ident)
         .expect("identifier should be in symbol table after symbol resolution");
 
-    if &entry.ty != ty {
+    if entry.ty != specs.ty {
         let tok_str = format!("{token:?}");
         let line_content = ctx.from_src(token.loc.line_span);
 
@@ -101,27 +123,37 @@ fn resolve_function(f: &mut Function<'_>, ctx: &Context<'_>, sym: &SymbolTable) 
     }
 
     if let Some(body) = body {
-        resolve_block(body, ctx, sym)?;
+        resolve_block(body, ctx, table, ident)?;
     }
 
     Ok(())
 }
 
-fn resolve_block(block: &mut Block<'_>, ctx: &Context<'_>, sym: &SymbolTable) -> Result<()> {
+fn resolve_block(
+    block: &mut Block<'_>,
+    ctx: &Context<'_>,
+    table: &SymbolTable,
+    fn_ident: &str,
+) -> Result<()> {
     for item in &mut block.items {
         match item {
-            BlockItem::Stmt(stmt) => resolve_statement(stmt, ctx, sym)?,
-            BlockItem::Decl(decl) => resolve_declaration(decl, ctx, sym)?,
+            BlockItem::Stmt(stmt) => resolve_statement(stmt, ctx, table, fn_ident)?,
+            BlockItem::Decl(decl) => resolve_declaration(decl, ctx, table, false)?,
         }
     }
 
     Ok(())
 }
 
-fn resolve_statement(stmt: &mut Statement<'_>, ctx: &Context<'_>, sym: &SymbolTable) -> Result<()> {
+fn resolve_statement(
+    stmt: &mut Statement<'_>,
+    ctx: &Context<'_>,
+    table: &SymbolTable,
+    fn_ident: &str,
+) -> Result<()> {
     match stmt {
         Statement::Return(expr) | Statement::Expression(expr) => {
-            *expr = resolve_expression(expr, ctx, sym)?;
+            *expr = resolve_expression(expr, ctx, table)?;
 
             Ok(())
         }
@@ -130,35 +162,35 @@ fn resolve_statement(stmt: &mut Statement<'_>, ctx: &Context<'_>, sym: &SymbolTa
             then,
             opt_else,
         } => {
-            *cond = resolve_expression(cond, ctx, sym)?;
+            *cond = resolve_expression(cond, ctx, table)?;
 
-            resolve_statement(then, ctx, sym)?;
+            resolve_statement(then, ctx, table, fn_ident)?;
 
             if let Some(stmt) = opt_else {
-                resolve_statement(stmt, ctx, sym)?;
+                resolve_statement(stmt, ctx, table, fn_ident)?;
             }
 
             Ok(())
         }
-        Statement::Compound(block) => resolve_block(block, ctx, sym),
+        Statement::Compound(block) => resolve_block(block, ctx, table, fn_ident),
         Statement::Label(label_stmt) => {
             let stmt = match label_stmt {
                 LabeledStatement::Label { stmt, .. } | LabeledStatement::Default { stmt, .. } => {
                     stmt
                 }
                 LabeledStatement::Case { expr, stmt, .. } => {
-                    *expr = resolve_expression(expr, ctx, sym)?;
+                    *expr = resolve_expression(expr, ctx, table)?;
                     stmt
                 }
             };
 
-            resolve_statement(stmt, ctx, sym)
+            resolve_statement(stmt, ctx, table, fn_ident)
         }
         Statement::While { cond, stmt, .. }
         | Statement::Do { stmt, cond, .. }
         | Statement::Switch { cond, stmt, .. } => {
-            *cond = resolve_expression(cond, ctx, sym)?;
-            resolve_statement(stmt, ctx, sym)
+            *cond = resolve_expression(cond, ctx, table)?;
+            resolve_statement(stmt, ctx, table, fn_ident)
         }
         Statement::For {
             init,
@@ -169,29 +201,48 @@ fn resolve_statement(stmt: &mut Statement<'_>, ctx: &Context<'_>, sym: &SymbolTa
         } => {
             match &mut **init {
                 ForInit::Decl(decl) => match decl {
-                    Declaration::Var { .. } => {
-                        resolve_variable(decl, ctx, sym)?;
+                    Declaration::Var {
+                        specs,
+                        ident: (_, token),
+                        ..
+                    } => {
+                        if specs.storage == Some(StorageClass::Static) {
+                            let tok_str = format!("{token:?}");
+                            let line_content = ctx.from_src(token.loc.line_span);
+
+                            return Err(fmt_token_err!(
+                                token.loc.file_path.display(),
+                                token.loc.line,
+                                token.loc.col,
+                                tok_str,
+                                tok_str.len() - 1,
+                                line_content,
+                                "declaration of static variable '{tok_str}' in 'for' loop initial declaration"
+                            ));
+                        }
+
+                        resolve_variable(decl, ctx, table, false)?;
                     }
                     Declaration::Fn(_) => panic!(
-                        "`for` loop initial declaration should never contain a function declaration"
+                        "`for` loop initial declaration should never be a function declaration"
                     ),
                 },
-                ForInit::Expr(opt_init) => {
-                    if let Some(init) = opt_init {
-                        *init = resolve_expression(init, ctx, sym)?;
+                ForInit::Expr(init) => {
+                    if let Some(init) = init {
+                        *init = resolve_expression(init, ctx, table)?;
                     }
                 }
             }
 
             if let Some(cond) = cond {
-                *cond = resolve_expression(cond, ctx, sym)?;
+                *cond = resolve_expression(cond, ctx, table)?;
             }
 
             if let Some(post) = post {
-                *post = resolve_expression(post, ctx, sym)?;
+                *post = resolve_expression(post, ctx, table)?;
             }
 
-            resolve_statement(stmt, ctx, sym)
+            resolve_statement(stmt, ctx, table, fn_ident)
         }
         Statement::Goto { .. }
         | Statement::Break { .. }
@@ -203,14 +254,14 @@ fn resolve_statement(stmt: &mut Statement<'_>, ctx: &Context<'_>, sym: &SymbolTa
 fn resolve_expression<'a>(
     expr: &mut Expression<'a>,
     ctx: &Context<'_>,
-    sym: &SymbolTable,
+    table: &SymbolTable,
 ) -> Result<Expression<'a>> {
     match expr {
         Expression::Constant(_) => Ok(expr.clone()),
         Expression::Var {
             ident: (ident, token),
         } => {
-            let entry = sym
+            let entry = table
                 .get(ident)
                 .expect("identifier should be in symbol table after symbol resolution");
 
@@ -232,19 +283,19 @@ fn resolve_expression<'a>(
             Ok(expr.clone())
         }
         Expression::Unary { expr: e, .. } => {
-            **e = resolve_expression(e, ctx, sym)?;
+            **e = resolve_expression(e, ctx, table)?;
 
             Ok(expr.clone())
         }
         Expression::Binary { lhs, rhs, .. } => {
-            **lhs = resolve_expression(lhs, ctx, sym)?;
-            **rhs = resolve_expression(rhs, ctx, sym)?;
+            **lhs = resolve_expression(lhs, ctx, table)?;
+            **rhs = resolve_expression(rhs, ctx, table)?;
 
             Ok(expr.clone())
         }
         Expression::Assignment { lvalue, rvalue, .. } => {
-            **lvalue = resolve_expression(lvalue, ctx, sym)?;
-            **rvalue = resolve_expression(rvalue, ctx, sym)?;
+            **lvalue = resolve_expression(lvalue, ctx, table)?;
+            **rvalue = resolve_expression(rvalue, ctx, table)?;
 
             Ok(expr.clone())
         }
@@ -253,9 +304,9 @@ fn resolve_expression<'a>(
             second,
             third,
         } => {
-            **cond = resolve_expression(cond, ctx, sym)?;
-            **second = resolve_expression(second, ctx, sym)?;
-            **third = resolve_expression(third, ctx, sym)?;
+            **cond = resolve_expression(cond, ctx, table)?;
+            **second = resolve_expression(second, ctx, table)?;
+            **third = resolve_expression(third, ctx, table)?;
 
             Ok(expr.clone())
         }
@@ -263,7 +314,7 @@ fn resolve_expression<'a>(
             ident: (ident, token),
             args,
         } => {
-            let entry = sym
+            let entry = table
                 .get(ident)
                 .expect("identifier should be in symbol table after symbol resolution");
 
@@ -298,7 +349,7 @@ fn resolve_expression<'a>(
                 }
 
                 for expr in args.iter_mut() {
-                    *expr = resolve_expression(expr, ctx, sym)?;
+                    *expr = resolve_expression(expr, ctx, table)?;
                 }
 
                 Ok(expr.clone())

@@ -29,11 +29,35 @@ impl fmt::Display for AST<'_> {
     }
 }
 
+/// Declaration specifier.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DeclarationSpecs {
+    pub ty: Type,
+    pub storage: Option<StorageClass>,
+}
+
+impl fmt::Display for DeclarationSpecs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(storage) = self.storage {
+            write!(f, "{:?} {}", storage, self.ty)
+        } else {
+            write!(f, "{}", self.ty)
+        }
+    }
+}
+
+/// Storage-class specifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageClass {
+    Static,
+    Extern,
+}
+
 /// _AST_ declaration.
 #[derive(Debug)]
 pub enum Declaration<'a> {
     Var {
-        ty: Type,
+        specs: DeclarationSpecs,
         ident: (String, Token<'a>),
         init: Option<Expression<'a>>,
     },
@@ -55,12 +79,20 @@ impl fmt::Display for Declaration<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Declaration::Var {
-                ty,
+                specs,
                 ident: (ident, _),
                 init,
             } => match init {
-                Some(expr) => write!(f, "{ty} {ident:?} = {expr}"),
-                None => write!(f, "{ty} {ident:?} = <uninit>"),
+                Some(expr) => write!(f, "{specs} {ident:?} = {expr}"),
+                None => write!(
+                    f,
+                    "{specs} {ident:?}{}",
+                    if specs.storage == Some(StorageClass::Extern) {
+                        ""
+                    } else {
+                        " = <uninit>"
+                    }
+                ),
             },
             Declaration::Fn(func) => func.fmt_with_indent(f, 0),
         }
@@ -77,7 +109,7 @@ pub struct Param<'a> {
 /// _AST_ function.
 #[derive(Debug)]
 pub struct Function<'a> {
-    pub ty: Type,
+    pub specs: DeclarationSpecs,
     pub ident: (String, Token<'a>),
     pub params: Vec<Param<'a>>,
     pub body: Option<Block<'a>>,
@@ -93,7 +125,7 @@ impl Function<'_> {
             .collect::<Vec<_>>()
             .join(", ");
 
-        writeln!(f, "{pad}{} {:?}({params})", self.ty, self.ident.0)?;
+        writeln!(f, "{pad}{} {:?}({params})", self.specs, self.ident.0)?;
 
         if let Some(body) = &self.body {
             body.fmt_with_indent(f, indent + 2)?;
@@ -609,7 +641,7 @@ fn parse_declaration<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
 ) -> Result<Declaration<'a>> {
-    let ty = parse_type(ctx, iter)?;
+    let specs = parse_declaration_specs(ctx, iter)?;
     let (ident, token) = parse_ident(ctx, iter)?;
 
     let mut init = None;
@@ -625,7 +657,7 @@ fn parse_declaration<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 return Ok(Declaration::Fn(parse_function(
                     ctx,
                     iter,
-                    Some((ty, ident, token)),
+                    Some((specs, ident, token)),
                 )?));
             }
             _ => {}
@@ -635,7 +667,7 @@ fn parse_declaration<'a, I: Iterator<Item = Result<Token<'a>>>>(
     expect_token(ctx, iter, TokenType::Semicolon)?;
 
     Ok(Declaration::Var {
-        ty,
+        specs,
         ident: (ident, token),
         init,
     })
@@ -651,24 +683,27 @@ fn parse_declaration<'a, I: Iterator<Item = Result<Token<'a>>>>(
 fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
-    sig: Option<(Type, String, Token<'a>)>,
+    sig: Option<(DeclarationSpecs, String, Token<'a>)>,
 ) -> Result<Function<'a>> {
-    let (ty, ident, token) = if let Some(sig) = sig {
+    let (specs, ident, token) = if let Some(sig) = sig {
         sig
     } else {
-        let ty = parse_type(ctx, iter)?;
+        let specs = parse_declaration_specs(ctx, iter)?;
         let (ident, token) = parse_ident(ctx, iter)?;
 
-        (ty, ident, token)
+        (specs, ident, token)
     };
 
     expect_token(ctx, iter, TokenType::LParen)?;
     let params = parse_params(ctx, iter)?;
     expect_token(ctx, iter, TokenType::RParen)?;
 
-    let fn_ty = Type::Fn {
-        params: params.iter().map(|p| p.ty.clone()).collect(),
-        ret: Box::new(ty),
+    let specs = DeclarationSpecs {
+        ty: Type::Fn {
+            params: params.iter().map(|p| p.ty.clone()).collect(),
+            ret: Box::new(specs.ty),
+        },
+        storage: specs.storage,
     };
 
     if let Some(tok) = iter.peek().map(Result::as_ref).transpose()?
@@ -678,7 +713,7 @@ fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
         let _ = iter.next();
 
         return Ok(Function {
-            ty: fn_ty,
+            specs,
             ident: (ident, token),
             params,
             body: None,
@@ -688,7 +723,7 @@ fn parse_function<'a, I: Iterator<Item = Result<Token<'a>>>>(
     let body = parse_block(ctx, iter)?;
 
     Ok(Function {
-        ty: fn_ty,
+        specs,
         ident: (ident, token),
         params,
         body: Some(body),
@@ -740,6 +775,20 @@ fn parse_params<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
                 Ok(params)
             }
+            TokenType::Keyword(Reserved::Static | Reserved::Extern) => {
+                let tok_str = format!("{token:?}");
+                let line_content = ctx.from_src(token.loc.line_span);
+
+                Err(fmt_token_err!(
+                    token.loc.file_path.display(),
+                    token.loc.line,
+                    token.loc.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "storage class specified for parameter"
+                ))
+            }
             _ => {
                 let tok_str = format!("{token:?}");
                 let line_content = ctx.from_src(token.loc.line_span);
@@ -758,6 +807,118 @@ fn parse_params<'a, I: Iterator<Item = Result<Token<'a>>>>(
     } else {
         Err(fmt_err!(ctx.program, "expected '<params>' at end of input"))
     }
+}
+
+/// Parses _AST_ declaration specifiers from a `Token` iterator.
+///
+/// # Errors
+///
+/// Returns an error if a token is invalid or the token sequence does not form
+/// valid _AST_ declaration specifiers.
+fn parse_declaration_specs<'a, I: Iterator<Item = Result<Token<'a>>>>(
+    ctx: &Context<'_>,
+    iter: &mut std::iter::Peekable<I>,
+) -> Result<DeclarationSpecs> {
+    let mut types = vec![];
+    let mut storage = None;
+
+    while let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        match token.ty {
+            TokenType::Keyword(Reserved::Int) => {
+                types.push(*token);
+
+                // Consume the "type" specifier.
+                let _ = iter.next();
+            }
+            TokenType::Keyword(Reserved::Static | Reserved::Extern) => {
+                if storage.is_some() {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.loc.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.loc.file_path.display(),
+                        token.loc.line,
+                        token.loc.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "multiple storage classes in declaration specifiers"
+                    ));
+                }
+
+                if token.ty == TokenType::Keyword(Reserved::Static) {
+                    storage = Some(StorageClass::Static);
+                } else {
+                    storage = Some(StorageClass::Extern);
+                }
+
+                // Consume the "storage-class" token.
+                let _ = iter.next();
+            }
+            _ => break,
+        }
+    }
+
+    if types.is_empty() {
+        if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+            let tok_str = format!("{token:?}");
+            let line_content = ctx.from_src(token.loc.line_span);
+
+            return Err(fmt_token_err!(
+                token.loc.file_path.display(),
+                token.loc.line,
+                token.loc.col,
+                tok_str,
+                tok_str.len() - 1,
+                line_content,
+                "type specifier missing in declaration"
+            ));
+        } else {
+            return Err(fmt_err!(
+                ctx.program,
+                "expected '<decl_specs>' at end of input"
+            ));
+        }
+    }
+
+    let mut pos = 0;
+    let mut ty = None;
+
+    while pos < types.len() {
+        let remaining = &types[pos..];
+        let mut titer = remaining.iter().copied().map(Ok).peekable();
+
+        ty = Some(parse_type(ctx, &mut titer)?);
+
+        let consumed = remaining.len() - titer.count();
+        debug_assert!(
+            consumed > 0,
+            "parse_type must consume at least one type specifier"
+        );
+
+        pos += consumed;
+
+        if pos < types.len() {
+            let token = types[pos];
+            let tok_str = format!("{token:?}");
+            let line_content = ctx.from_src(token.loc.line_span);
+
+            return Err(fmt_token_err!(
+                token.loc.file_path.display(),
+                token.loc.line,
+                token.loc.col,
+                tok_str,
+                tok_str.len() - 1,
+                line_content,
+                "two or more data types in declaration specifiers"
+            ));
+        }
+    }
+
+    Ok(DeclarationSpecs {
+        ty: ty.expect("type specifier should have been parsed"),
+        storage,
+    })
 }
 
 /// Parses an _AST_ block from a `Token` iterator.
@@ -799,7 +960,9 @@ fn parse_block_item<'a, I: Iterator<Item = Result<Token<'a>>>>(
 ) -> Result<BlockItem<'a>> {
     if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
         match token.ty {
-            TokenType::Keyword(Reserved::Int) => Ok(BlockItem::Decl(parse_declaration(ctx, iter)?)),
+            TokenType::Keyword(Reserved::Int | Reserved::Static | Reserved::Extern) => {
+                Ok(BlockItem::Decl(parse_declaration(ctx, iter)?))
+            }
             _ => Ok(BlockItem::Stmt(parse_statement(ctx, iter)?)),
         }
     } else {
@@ -821,7 +984,10 @@ fn parse_for_init<'a, I: Iterator<Item = Result<Token<'a>>>>(
     iter: &mut std::iter::Peekable<I>,
 ) -> Result<ForInit<'a>> {
     if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
-        if matches!(token.ty, TokenType::Keyword(Reserved::Int)) {
+        if matches!(
+            token.ty,
+            TokenType::Keyword(Reserved::Int | Reserved::Static | Reserved::Extern)
+        ) {
             match parse_declaration(ctx, iter)? {
                 var @ Declaration::Var { .. } => Ok(ForInit::Decl(var)),
                 Declaration::Fn(f) => {
@@ -1573,6 +1739,28 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 ));
             }
         };
+
+        if let Some(token) = iter.peek().map(Result::as_ref).transpose()?
+            && Type::try_from(*token).is_ok()
+        {
+            let token = *token;
+
+            // Consume the next "type" token.
+            let _ = iter.next();
+
+            let tok_str = format!("{token:?}");
+            let line_content = ctx.from_src(token.loc.line_span);
+
+            return Err(fmt_token_err!(
+                token.loc.file_path.display(),
+                token.loc.line,
+                token.loc.col,
+                tok_str,
+                tok_str.len() - 1,
+                line_content,
+                "two or more data types in declaration specifiers"
+            ));
+        }
 
         Ok(ty)
     } else {

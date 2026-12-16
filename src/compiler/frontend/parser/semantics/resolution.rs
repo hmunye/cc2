@@ -7,10 +7,12 @@ use std::collections::HashMap;
 
 use crate::compiler::frontend::ast::{
     AST, Block, BlockItem, Declaration, Expression, ForInit, Function, LabeledStatement, Param,
-    Statement,
+    Statement, StorageClass,
 };
 use crate::compiler::frontend::parser::SymbolTable;
-use crate::compiler::frontend::parser::semantics::{Scope, convert_bindings_map};
+use crate::compiler::frontend::parser::semantics::{
+    Linkage, Scope, StaticInit, StorageDuration, SymbolState, convert_bindings_map,
+};
 use crate::compiler::frontend::types::Type;
 use crate::{Context, Result, fmt_token_err};
 
@@ -26,8 +28,26 @@ pub struct BindingKey {
 pub struct BindingInfo {
     /// Canonical form of the identifier.
     pub canonical: String,
+    pub state: SymbolState,
+    pub linkage: Option<Linkage>,
+    pub duration: Option<StorageDuration>,
     pub ty: Type,
-    pub has_body: bool,
+    /// Proxy entries are introduced for block-scope `extern` declarations so
+    /// that the symbol can be resolved from file-scope. They do not represent
+    /// actual declarations in the source code.
+    pub is_proxy: bool,
+}
+
+/// Conflict between declarations or definitions of a symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConflictStatus {
+    /// Variable has already been declared or defined.
+    Var,
+    /// Declaration has conflicting linkage with a previous declaration. Stores
+    /// the linkage of the previous declaration.
+    Linkage(Option<Linkage>),
+    /// Function has already been defined.
+    Fn,
 }
 
 /// Helper for performing symbol resolution of symbols in an _AST_.
@@ -52,51 +72,139 @@ impl SymbolResolver {
     fn check_ident_conflict(
         &self,
         ident: &str,
+        state: SymbolState,
+        mut linkage: Option<Linkage>,
+        storage: Option<StorageClass>,
         ty: &Type,
-        has_body: bool,
-    ) -> std::result::Result<(), ()> {
-        let key = BindingKey {
+    ) -> std::result::Result<Option<Linkage>, ConflictStatus> {
+        let mut key = BindingKey {
             ident: ident.to_string(),
             scope: self.scope.current_scope(),
         };
 
         if let Some(info) = self.bindings.get(&key) {
-            match (ty, &info.ty) {
+            // Declaration cannot change a symbol's linkage from one kind to
+            // another.
+            if linkage.is_some() != info.linkage.is_some() {
+                return Err(ConflictStatus::Linkage(info.linkage));
+            }
+
+            if info.linkage.is_some()
+                && (matches!(
+                    (ty, storage),
+                    (Type::Fn { .. }, Some(StorageClass::Extern) | None)
+                ) || (matches!(ty, Type::Int) && storage == Some(StorageClass::Extern)))
+            {
+                // Inherit the linkage of the previous visible declaration.
+                linkage = info.linkage;
+            }
+
+            if matches!(
+                (linkage, info.linkage),
+                (Some(Linkage::External), Some(Linkage::Internal))
+                    | (Some(Linkage::Internal), Some(Linkage::External))
+            ) {
+                return Err(ConflictStatus::Linkage(info.linkage));
+            }
+
+            match (ty, info.ty.clone()) {
                 (Type::Fn { .. }, Type::Fn { .. }) => {
-                    if info.has_body && has_body {
-                        return Err(());
+                    // Multiple function declarations always allowed, not
+                    // definitions.
+                    if matches!(
+                        (state, info.state),
+                        (SymbolState::Defined, SymbolState::Defined)
+                    ) {
+                        return Err(ConflictStatus::Fn);
                     }
                 }
-                (Type::Int, Type::Fn { .. } | Type::Int) => {
-                    return Err(());
+                (Type::Int, Type::Int) => {
+                    match (linkage, state, info.state) {
+                        // Multiple tentative declarations are allowed with
+                        // internal linkage, as are declarations without a 
+                        // definition.
+                        (
+                            Some(Linkage::Internal),
+                            SymbolState::Tentative | SymbolState::Declared,
+                            _,
+                        ) |
+                        // Previous tentative declaration or declaration
+                        // without a definition does not prevent redeclaration.
+                        (_, _, SymbolState::Tentative | SymbolState::Declared) => {}
+                        _ => return Err(ConflictStatus::Var),
+                    }
                 }
                 _ => {}
             }
+        } else if linkage.is_some() {
+            key.scope = Scope::FILE_SCOPE;
+
+            if let Some(info) = self.bindings.get(&key) {
+                // Inherit the linkage of the previous visible declaration.
+                linkage = info.linkage;
+            }
         }
 
-        Ok(())
+        Ok(linkage)
     }
 
     /// Registers `ident` in its appropriate scope, returning its canonical
     /// representation.
-    fn register_ident(&mut self, ident: &str, ty: Type, has_body: bool) -> String {
-        let resolved_ident = if matches!(ty, Type::Fn { .. }) {
+    fn register_ident(
+        &mut self,
+        ident: &str,
+        state: SymbolState,
+        linkage: Option<Linkage>,
+        duration: Option<StorageDuration>,
+        ty: &Type,
+    ) -> String {
+        let resolved_ident = if linkage.is_some() {
             ident.to_string()
         } else {
             self.new_tmp(ident)
         };
 
-        self.bindings.insert(
-            BindingKey {
+        let mut insert_binding = |scope, is_proxy| {
+            let key = BindingKey {
                 ident: ident.to_string(),
-                scope: self.scope.current_scope(),
-            },
-            BindingInfo {
-                canonical: resolved_ident.clone(),
-                ty,
-                has_body,
-            },
-        );
+                scope,
+            };
+
+            self.bindings
+                .entry(key)
+                .and_modify(|binding| {
+                    // Promote proxy entries to actual declarations and update
+                    // the state without allowing declarations to overwrite
+                    // existing definitions.
+                    if binding.state.is_promotable(state) {
+                        binding.is_proxy = false;
+                        binding.state = state;
+                    }
+
+                    // Only file-scope `extern` declarations establish external
+                    // linkage; block-scope declarations inherit the linkage
+                    // of an existing visible declaration.
+                    if linkage == Some(Linkage::External) && self.scope.is_at_file_scope() {
+                        binding.linkage = linkage;
+                    }
+                })
+                .or_insert_with(|| BindingInfo {
+                    canonical: resolved_ident.clone(),
+                    state,
+                    linkage,
+                    duration,
+                    ty: ty.clone(),
+                    is_proxy,
+                });
+        };
+
+        insert_binding(self.scope.current_scope(), false);
+
+        // Add a file-scope proxy for block-scope declarations with external
+        // linkage.
+        if !self.scope.is_at_file_scope() && linkage == Some(Linkage::External) {
+            insert_binding(Scope::FILE_SCOPE, true);
+        }
 
         resolved_ident
     }
@@ -112,7 +220,10 @@ impl SymbolResolver {
         for scope in self.scope.active_scopes.iter().rev() {
             key.scope = *scope;
 
-            if let Some(bind_info) = self.bindings.get(&key) {
+            if let Some(bind_info) = self.bindings.get(&key)
+                // Ignore any proxy entries.
+                && !bind_info.is_proxy
+            {
                 return Some(bind_info.clone());
             }
         }
@@ -157,29 +268,143 @@ fn resolve_variable(
     resolver: &mut SymbolResolver,
 ) -> Result<()> {
     if let Declaration::Var {
-        ty,
+        specs,
         ident: (ident, token),
         init,
     } = var
     {
-        if resolver.check_ident_conflict(ident, ty, false).is_err() {
-            let tok_str = format!("{token:?}");
-            let line_content = ctx.from_src(token.loc.line_span);
+        let mut linkage = match specs.storage {
+            Some(StorageClass::Extern) => Some(Linkage::External),
+            Some(StorageClass::Static) => {
+                if resolver.scope.is_at_file_scope() {
+                    Some(Linkage::Internal)
+                } else {
+                    None
+                }
+            }
+            None if resolver.scope.is_at_file_scope() => Some(Linkage::External),
+            _ => None,
+        };
 
-            let msg = format!("redefinition of '{tok_str}'");
+        let duration = if resolver.scope.is_at_file_scope() || specs.storage.is_some() {
+            Some(StorageDuration::Static)
+        } else {
+            Some(StorageDuration::Automatic)
+        };
 
-            return Err(fmt_token_err!(
-                token.loc.file_path.display(),
-                token.loc.line,
-                token.loc.col,
-                tok_str,
-                tok_str.len() - 1,
-                line_content,
-                "{msg}",
-            ));
-        }
+        let state = if duration == Some(StorageDuration::Static) {
+            if let Some(init) = init {
+                if let Expression::Constant(v) = init {
+                    SymbolState::Initial(StaticInit::from(*v))
+                } else {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.loc.line_span);
 
-        *ident = resolver.register_ident(ident, ty.clone(), false);
+                    return Err(fmt_token_err!(
+                        token.loc.file_path.display(),
+                        token.loc.line,
+                        token.loc.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "initializer element is not constant",
+                    ));
+                }
+            } else if specs.storage == Some(StorageClass::Extern) {
+                SymbolState::Declared
+            } else if resolver.scope.is_at_file_scope() {
+                SymbolState::Tentative
+            } else {
+                SymbolState::Defined
+            }
+        } else {
+            SymbolState::Defined
+        };
+
+        linkage = match resolver.check_ident_conflict(
+            ident,
+            state,
+            linkage,
+            specs.storage,
+            &specs.ty,
+        ) {
+            Ok(linkage) => linkage,
+            Err(status) => {
+                let tok_str = format!("{token:?}");
+                let line_content = ctx.from_src(token.loc.line_span);
+
+                let msg = match status {
+                    ConflictStatus::Var => {
+                        format!("redefinition of '{tok_str}'")
+                    }
+                    ConflictStatus::Linkage(prev_linkage) => match specs.storage {
+                        Some(StorageClass::Static) => {
+                            let prev_msg = match prev_linkage {
+                                Some(Linkage::External) => "extern declaration",
+                                None => "declaration with no linkage",
+                                Some(Linkage::Internal) => unreachable!(
+                                    "internal linkage conflict cannot occur when previous linkage is the same"
+                                ),
+                            };
+
+                            format!("static declaration of '{tok_str}' follows {prev_msg}")
+                        }
+                        Some(StorageClass::Extern) => {
+                            let prev_msg = match prev_linkage {
+                                Some(Linkage::Internal) => "static declaration",
+                                None => "declaration with no linkage",
+                                Some(Linkage::External) => unreachable!(
+                                    "external linkage conflict cannot occur when previous linkage is the same"
+                                ),
+                            };
+
+                            format!("extern declaration of '{tok_str}' follows {prev_msg}")
+                        }
+                        None => {
+                            debug_assert!(
+                                prev_linkage.is_some(),
+                                "no linkage conflict should not occur since they do not differ"
+                            );
+                            debug_assert!(
+                                prev_linkage != Some(Linkage::Internal),
+                                "internal linkage conflict should not occur with a variable in the current scope"
+                            );
+
+                            match prev_linkage {
+                                Some(Linkage::Internal) => {
+                                    format!(
+                                        "non-static declaration of '{tok_str}' follows static declaration"
+                                    )
+                                }
+                                Some(Linkage::External) => {
+                                    format!(
+                                        "non-extern declaration of '{tok_str}' follows extern declaration"
+                                    )
+                                }
+                                None => unreachable!(
+                                    "no-linkage conflict cannot occur when previous linkage is the same"
+                                ),
+                            }
+                        }
+                    },
+                    ConflictStatus::Fn => {
+                        panic!("variable conflicts should not trigger function redefinition error")
+                    }
+                };
+
+                return Err(fmt_token_err!(
+                    token.loc.file_path.display(),
+                    token.loc.line,
+                    token.loc.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "{msg}",
+                ));
+            }
+        };
+
+        *ident = resolver.register_ident(ident, state, linkage, duration, &specs.ty);
 
         if let Some(init) = init {
             resolve_expression(init, ctx, resolver)?;
@@ -195,7 +420,7 @@ fn resolve_function(
     resolver: &mut SymbolResolver,
 ) -> Result<()> {
     let Function {
-        ty,
+        specs,
         ident: (ident, token),
         params,
         body,
@@ -216,27 +441,71 @@ fn resolve_function(
         ));
     }
 
-    if resolver
-        .check_ident_conflict(ident, ty, body.is_some())
-        .is_err()
-    {
-        let tok_str = format!("{token:?}");
-        let line_content = ctx.from_src(token.loc.line_span);
+    let mut linkage = match specs.storage {
+        Some(StorageClass::Extern) | None => Some(Linkage::External),
+        Some(StorageClass::Static) => {
+            if !resolver.scope.is_at_file_scope() {
+                let tok_str = format!("{token:?}");
+                let line_content = ctx.from_src(token.loc.line_span);
 
-        let msg = format!("redefinition of '{tok_str}'");
+                return Err(fmt_token_err!(
+                    token.loc.file_path.display(),
+                    token.loc.line,
+                    token.loc.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "invalid storage class for function '{tok_str}'",
+                ));
+            }
 
-        return Err(fmt_token_err!(
-            token.loc.file_path.display(),
-            token.loc.line,
-            token.loc.col,
-            tok_str,
-            tok_str.len() - 1,
-            line_content,
-            "{msg}",
-        ));
-    }
+            Some(Linkage::Internal)
+        }
+    };
 
-    *ident = resolver.register_ident(ident, ty.clone(), body.is_some());
+    let state = if body.is_some() {
+        SymbolState::Defined
+    } else {
+        SymbolState::Declared
+    };
+
+    let ty = specs.ty.clone();
+
+    linkage = match resolver.check_ident_conflict(ident, state, linkage, specs.storage, &ty) {
+        Ok(linkage) => linkage,
+        Err(status) => {
+            let tok_str = format!("{token:?}");
+            let line_content = ctx.from_src(token.loc.line_span);
+
+            let msg = match status {
+                ConflictStatus::Fn => {
+                    format!("redefinition of '{tok_str}'")
+                }
+                ConflictStatus::Linkage(_) => {
+                    if specs.storage == Some(StorageClass::Static) {
+                        format!("static declaration of '{tok_str}' follows non-static declaration")
+                    } else {
+                        format!("non-static declaration of '{tok_str}' follows static declaration")
+                    }
+                }
+                ConflictStatus::Var => {
+                    unreachable!("function cannot trigger a variable-variable redeclaration")
+                }
+            };
+
+            return Err(fmt_token_err!(
+                token.loc.file_path.display(),
+                token.loc.line,
+                token.loc.col,
+                tok_str,
+                tok_str.len() - 1,
+                line_content,
+                "{msg}",
+            ));
+        }
+    };
+
+    *ident = resolver.register_ident(ident, state, linkage, None, &ty);
 
     resolver.scope.enter_scope();
 
@@ -245,7 +514,14 @@ fn resolve_function(
             ty,
             ident: (ident, token),
         } = param;
-        if resolver.check_ident_conflict(ident, ty, false).is_err() {
+        let state = SymbolState::Defined;
+
+        if let Err(status) = resolver.check_ident_conflict(ident, state, None, None, ty) {
+            debug_assert!(
+                status == ConflictStatus::Var,
+                "function parameters should only conflict based on variable redeclaration"
+            );
+
             let tok_str = format!("{token:?}");
             let line_content = ctx.from_src(token.loc.line_span);
 
@@ -260,12 +536,11 @@ fn resolve_function(
             ));
         }
 
-        *ident = resolver.register_ident(ident, ty.clone(), false);
+        *ident = resolver.register_ident(ident, state, None, None, ty);
     }
 
     if let Some(body) = body {
         resolve_block(body, ctx, resolver)?;
-
         resolver.scope.reset_to_file_scope();
     } else {
         resolver.scope.exit_scope();
@@ -347,18 +622,22 @@ fn resolve_statement(
             stmt,
             ..
         } => {
-            // Only declaration initializers introduce a new scope.
             let enter_scope = matches!(&**init, ForInit::Decl(_));
             if enter_scope {
                 resolver.scope.enter_scope();
             }
 
             match &mut **init {
-                ForInit::Decl(decl) => {
-                    resolve_declaration(decl, ctx, resolver)?;
-                }
-                ForInit::Expr(init) => {
-                    if let Some(init) = init {
+                ForInit::Decl(decl) => match decl {
+                    var @ Declaration::Var { .. } => {
+                        resolve_variable(var, ctx, resolver)?;
+                    }
+                    Declaration::Fn(_) => panic!(
+                        "`for` loop initial declaration should never be a function declaration"
+                    ),
+                },
+                ForInit::Expr(opt_init) => {
+                    if let Some(init) = opt_init {
                         resolve_expression(init, ctx, resolver)?;
                     }
                 }
