@@ -3,6 +3,8 @@
 //! Compiler pass that emits _gas-x86-64-linux_ textual assembly from a x86-64
 //! machine intermediate representation (_MIR_).
 
+use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::{self, BufWriter, Write};
 
 use crate::Context;
@@ -27,19 +29,103 @@ pub fn emit_assembly(
         ctx.in_path.display()
     )?;
 
-    for f in &mir.program {
-        // `.globl` exports the function symbol. `.type` identifies the symbol as a
-        // function in the _ELF_ symbol table.
-        writeln!(
-            &mut writer,
-            "\t.globl\t{label}\n\t.type\t{label}, @function\n{label}:",
-            label = f.label
-        )?;
+    // Track last emitted _ELF_ section.
+    let mut curr_section = ".text";
 
-        emit_asm_function(f, &mut writer)?;
+    for item in &mir.program {
+        match item {
+            x86_64::Item::Fn(f) => {
+                let section_emit = if curr_section == ".text" {
+                    ""
+                } else {
+                    curr_section = ".text";
+                    "\t.text\n"
+                };
 
-        // `.size` records the function's size in bytes in the _ELF_ symbol table.
-        writeln!(&mut writer, "\t.size\t{label}, .-{label}", label = f.label)?;
+                let emit_global = if f.is_global {
+                    // `.globl` exports the function symbol.
+                    Cow::Owned(format!("\t.globl\t{}\n", f.label))
+                } else {
+                    Cow::Borrowed("")
+                };
+
+                // `.type` identifies the symbol as a function in the _ELF_
+                // symbol table.
+                writeln!(
+                    &mut writer,
+                    "{section_emit}{emit_global}\t.type\t{label}, @function\n{label}:",
+                    label = f.label
+                )?;
+
+                emit_asm_function(f, &mir.fn_locals, &mut writer)?;
+
+                // `.size` records the function's size in bytes in the _ELF_
+                // symbol table.
+                writeln!(&mut writer, "\t.size\t{label}, .-{label}", label = f.label)?;
+            }
+            x86_64::Item::Static {
+                label,
+                init,
+                is_global,
+            } => {
+                let emit_global = if *is_global {
+                    Cow::Owned(format!("\t.globl\t{label}\n"))
+                } else {
+                    Cow::Borrowed("")
+                };
+
+                if init.as_i64() == 0 {
+                    let section_emit = if curr_section == ".bss" {
+                        ""
+                    } else {
+                        curr_section = ".bss";
+                        "\t.bss\n"
+                    };
+
+                    if emit_global.is_empty() {
+                        // Zero-initialized internal variables are emitted as
+                        // common symbols.
+                        //
+                        // `.local` restricts visibility to the object file,
+                        // while `.comm` reserves `size` bytes with the
+                        // specified alignment.
+                        writeln!(
+                            &mut writer,
+                            "\t.local\t{label}\n\t.comm\t{label},{size},{align}",
+                            size = 4,
+                            align = 4
+                        )?;
+                    } else {
+                        // On macOS, `.align` specifies alignment as a power of
+                        // two, whereas `.balign` specifies it in bytes. On
+                        // Linux, both directives are interchangeable.
+                        //
+                        // `.size` records the object's size in bytes in the
+                        // _ELF_ symbol table.
+                        writeln!(
+                            &mut writer,
+                            "{emit_global}{section_emit}\t.align\t{align}\n\t.type\t{label}, @object\n\t.size\t{label}, {size}\n{label}:\n\t.zero\t{size}",
+                            align = 4,
+                            size = 4
+                        )?;
+                    }
+                } else {
+                    let section_emit = if curr_section == ".data" {
+                        ""
+                    } else {
+                        curr_section = ".data";
+                        "\t.data\n"
+                    };
+
+                    writeln!(
+                        &mut writer,
+                        "{emit_global}{section_emit}\t.align\t{align}\n\t.type\t{label}, @object\n\t.size\t{label}, {size}\n{label}:\n\t.long\t{init}",
+                        align = 4,
+                        size = 4
+                    )?;
+                }
+            }
+        }
     }
 
     // `.note.GNU-stack` marks the object file as not requiring an executable
@@ -55,6 +141,7 @@ pub fn emit_assembly(
 /// `writer`.
 fn emit_asm_function(
     f: &x86_64::Function<'_>,
+    fn_locals: &HashSet<&str>,
     writer: &mut BufWriter<Box<dyn Write>>,
 ) -> io::Result<()> {
     // Emit the function prologue:
@@ -73,14 +160,17 @@ fn emit_asm_function(
             continue;
         }
 
-        writeln!(writer, "\t{}", emit_asm_instruction(inst))?;
+        writeln!(writer, "\t{}", emit_asm_instruction(inst, fn_locals))?;
     }
 
     Ok(())
 }
 
 /// Returns the textual assembly representation of a x86-64 _MIR_ instruction.
-fn emit_asm_instruction(instruction: &x86_64::Instruction<'_>) -> String {
+fn emit_asm_instruction(
+    instruction: &x86_64::Instruction<'_>,
+    fn_locals: &HashSet<&str>,
+) -> String {
     match instruction {
         x86_64::Instruction::Mov { src, dst } => {
             format!(
@@ -142,7 +232,16 @@ fn emit_asm_instruction(instruction: &x86_64::Instruction<'_>) -> String {
         // The `call` instruction pushes the return address (the address of the
         // next instruction) onto the stack, then updates `%rip` with the target
         // address specified by the instruction operand.
-        x86_64::Instruction::Call(label) => format!("call\t{label}@PLT"),
+        x86_64::Instruction::Call(label) => {
+            format!(
+                "call\t{label}{}",
+                if fn_locals.contains(label) {
+                    ""
+                } else {
+                    "@PLT"
+                }
+            )
+        }
         // Emit the function epilogue:
         //
         // 1. Restore `%rsp` from `%rbp`, dismantling the current stack frame.
@@ -260,6 +359,7 @@ fn emit_asm_operand(op: &x86_64::Operand<'_>, size: u8, use_high_byte: bool) -> 
             .to_string(),
         },
         x86_64::Operand::Stack(i) => format!("{i}(%rbp)"),
+        x86_64::Operand::Data(sym) => format!("{sym}(%rip)"),
         x86_64::Operand::Symbol { .. } => {
             panic!("pseudoregisters should not be emitted to textual assembly")
         }

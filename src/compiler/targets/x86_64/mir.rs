@@ -4,29 +4,61 @@
 //! machine intermediate representation.
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_int;
 use std::fmt;
 
+use crate::compiler::frontend::parser::SymbolTable;
+use crate::compiler::frontend::parser::semantics::{StaticInit, StorageDuration};
 use crate::compiler::frontend::{ast, types};
 use crate::compiler::ir::{self, IR};
 
 /// x86-64 Machine Intermediate Representation (_MIR_).
 #[derive(Debug)]
 pub struct MIRx86<'a> {
-    pub program: Vec<Function<'a>>,
+    pub program: Vec<Item<'a>>,
+    /// Functions defined within the translation unit (internal).
+    pub fn_locals: HashSet<&'a str>,
 }
 
 impl fmt::Display for MIRx86<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "Program")?;
 
-        for func in &self.program {
-            writeln!(f, "{:4}{func}", "")?;
+        for item in &self.program {
+            writeln!(f, "{:4}{item}", "")?;
         }
 
         Ok(())
+    }
+}
+
+/// x86-64 _MIR_ top-level construct.
+#[derive(Debug)]
+pub enum Item<'a> {
+    Fn(Function<'a>),
+    Static {
+        label: &'a str,
+        init: StaticInit,
+        is_global: bool,
+    },
+}
+
+impl fmt::Display for Item<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Item::Fn(func) => write!(f, "{func}"),
+            Item::Static {
+                label,
+                init,
+                is_global,
+            } => writeln!(
+                f,
+                "Static ({}) {label:?} = {init}",
+                if *is_global { "G" } else { "L" }
+            ),
+        }
     }
 }
 
@@ -35,11 +67,17 @@ impl fmt::Display for MIRx86<'_> {
 pub struct Function<'a> {
     pub label: &'a str,
     pub instructions: Vec<Instruction<'a>>,
+    pub is_global: bool,
 }
 
 impl fmt::Display for Function<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "Label {:?}:", self.label)?;
+        writeln!(
+            f,
+            "Label ({}) {:?}:",
+            if self.is_global { "G" } else { "L" },
+            self.label
+        )?;
 
         for inst in &self.instructions {
             writeln!(f, "{:8}{inst}", "")?;
@@ -159,14 +197,18 @@ impl fmt::Display for Instruction<'_> {
 pub enum Operand<'a> {
     Imm32(c_int),
     Register(Reg),
-    Symbol { ident: &'a str },
+    Symbol {
+        ident: &'a str,
+    },
     Stack(isize),
+    /// `.bss` / `.data` _ELF_ section data.
+    Data(&'a str),
 }
 
 impl Operand<'_> {
     /// Returns `true` if the operand refers to a memory location.
     pub const fn is_memory_operand(&self) -> bool {
-        matches!(self, Operand::Stack(_))
+        matches!(self, Operand::Stack(_) | Operand::Data(_))
     }
 }
 
@@ -177,6 +219,7 @@ impl fmt::Display for Operand<'_> {
             Operand::Register(r) => write!(f, "%{r:?}"),
             Operand::Symbol { ident } => write!(f, "{ident:?}"),
             Operand::Stack(i) => write!(f, "stack({i})"),
+            Operand::Data(sym) => write!(f, "{sym:?} [static]"),
         }
     }
 }
@@ -264,17 +307,20 @@ pub enum BinaryOperator {
 /// Generates x86-64 machine intermediate representation (_MIR_) from an
 /// intermediate representation (_IR_).
 #[must_use]
-pub fn generate_mir<'a>(ir: &'a IR<'_>) -> MIRx86<'a> {
+pub fn generate_mir<'a>(ir: &'a IR<'_>, table: &SymbolTable) -> MIRx86<'a> {
     let mut program = Vec::with_capacity(ir.program.len());
+    let mut fn_locals = HashSet::new();
 
     for item in &ir.program {
         match item {
             ir::Item::Fn(f) => {
-                let mut mir_f = generate_mir_function(f);
+                fn_locals.insert(f.ident);
 
-                let instructions = &mut mir_f.instructions;
+                let mut func = generate_mir_function(f);
 
-                let stack_size = resolve_symbols(instructions);
+                let instructions = &mut func.instructions;
+
+                let stack_size = resolve_symbols(instructions, table);
                 let padding = if stack_size & 0xF != 0 {
                     16 - (stack_size & 0xF)
                 } else {
@@ -288,13 +334,23 @@ pub fn generate_mir<'a>(ir: &'a IR<'_>) -> MIRx86<'a> {
                     instructions.insert(0, Instruction::StackAllocate(stack_size + padding));
                 }
 
-                program.push(mir_f);
+                program.push(Item::Fn(func));
             }
-            ir::Item::Static { .. } => todo!(),
+            ir::Item::Static {
+                ident,
+                init,
+                is_global,
+            } => {
+                program.push(Item::Static {
+                    label: ident,
+                    init: *init,
+                    is_global: *is_global,
+                });
+            }
         }
     }
 
-    MIRx86 { program }
+    MIRx86 { program, fn_locals }
 }
 
 /// Generates a x86-64 _MIR_ function from an _IR_ function.
@@ -534,6 +590,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
     Function {
         label: f.ident,
         instructions,
+        is_global: f.is_global,
     }
 }
 
@@ -597,22 +654,28 @@ fn generate_mir_operand<'a>(val: &'a ir::Value<'_>) -> Operand<'a> {
 /// Resolves symbolic operands in x86-64 _MIR_ instructions with their
 /// corresponding locations in the virtual address space, returning the total
 /// stack space allocated.
-fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>) -> isize {
+fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable) -> isize {
     let mut offsets: HashMap<&str, isize> = HashMap::default();
     let mut stack_size = 0;
 
     let mut resolve_symbol = |ident| {
-        let offset = match offsets.entry(ident) {
-            Entry::Occupied(entry) => *entry.get(),
-            Entry::Vacant(entry) => {
-                // NOTE: Symbols currently assigned 4-byte stack slots.
-                stack_size += 4;
-                entry.insert(-stack_size);
-                -stack_size
-            }
-        };
+        if let Some(sym_info) = table.get(ident)
+            && sym_info.duration == Some(StorageDuration::Static)
+        {
+            Operand::Data(ident)
+        } else {
+            let offset = match offsets.entry(ident) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    // NOTE: Currently assigning 4-byte stack slots.
+                    stack_size += 4;
+                    entry.insert(-stack_size);
+                    -stack_size
+                }
+            };
 
-        Operand::Stack(offset)
+            Operand::Stack(offset)
+        }
     };
 
     for inst in instructions {

@@ -120,7 +120,7 @@ fn main() {
                 });
 
             let ir = compiler::ir::generate_ir(&ast, &mut table);
-            let mir = compiler::targets::x86_64::generate_mir(&ir);
+            let mir = compiler::targets::x86_64::generate_mir(&ir, &table);
 
             print!("{mir}");
         }
@@ -132,7 +132,7 @@ fn main() {
                 });
 
             let ir = compiler::ir::generate_ir(&ast, &mut table);
-            let mir = compiler::targets::x86_64::generate_mir(&ir);
+            let mir = compiler::targets::x86_64::generate_mir(&ir, &table);
 
             let writer: Box<dyn Write> = if stage == "asm" {
                 Box::new(io::stdout().lock())

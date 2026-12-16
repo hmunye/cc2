@@ -12,7 +12,6 @@ pub enum StaticInit {
 }
 
 impl StaticInit {
-    #[allow(unused)]
     pub const fn as_i64(self) -> i64 {
         match self {
             StaticInit::Int(i) => i as i64,
