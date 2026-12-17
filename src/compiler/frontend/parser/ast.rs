@@ -781,12 +781,12 @@ fn parse_params<'a, I: Iterator<Item = Result<Token<'a>>>>(
             }
             TokenType::Keyword(Reserved::Static | Reserved::Extern) => {
                 let tok_str = format!("{token:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -795,12 +795,12 @@ fn parse_params<'a, I: Iterator<Item = Result<Token<'a>>>>(
             }
             _ => {
                 let tok_str = format!("{token:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -837,12 +837,12 @@ fn parse_declaration_specs<'a, I: Iterator<Item = Result<Token<'a>>>>(
             TokenType::Keyword(Reserved::Static | Reserved::Extern) => {
                 if storage.is_some() {
                     let tok_str = format!("{token:?}");
-                    let line_content = ctx.from_src(token.loc.line_span);
+                    let line_content = ctx.from_src(token.location.line_span);
 
                     return Err(fmt_token_err!(
-                        token.loc.file_path.display(),
-                        token.loc.line,
-                        token.loc.col,
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
                         tok_str,
                         tok_str.len() - 1,
                         line_content,
@@ -866,12 +866,12 @@ fn parse_declaration_specs<'a, I: Iterator<Item = Result<Token<'a>>>>(
     if types.is_empty() {
         if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
             let tok_str = format!("{token:?}");
-            let line_content = ctx.from_src(token.loc.line_span);
+            let line_content = ctx.from_src(token.location.line_span);
 
             return Err(fmt_token_err!(
-                token.loc.file_path.display(),
-                token.loc.line,
-                token.loc.col,
+                token.location.file_path.display(),
+                token.location.line,
+                token.location.col,
                 tok_str,
                 tok_str.len() - 1,
                 line_content,
@@ -905,12 +905,12 @@ fn parse_declaration_specs<'a, I: Iterator<Item = Result<Token<'a>>>>(
         if pos < types.len() {
             let token = types[pos];
             let tok_str = format!("{token:?}");
-            let line_content = ctx.from_src(token.loc.line_span);
+            let line_content = ctx.from_src(token.location.line_span);
 
             return Err(fmt_token_err!(
-                token.loc.file_path.display(),
-                token.loc.line,
-                token.loc.col,
+                token.location.file_path.display(),
+                token.location.line,
+                token.location.col,
                 tok_str,
                 tok_str.len() - 1,
                 line_content,
@@ -998,12 +998,12 @@ fn parse_for_init<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     let token = &f.ident.1;
 
                     let tok_str = format!("{token:?}");
-                    let line_content = ctx.from_src(token.loc.line_span);
+                    let line_content = ctx.from_src(token.location.line_span);
 
                     Err(fmt_token_err!(
-                        token.loc.file_path.display(),
-                        token.loc.line,
-                        token.loc.col,
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
                         tok_str,
                         tok_str.len() - 1,
                         line_content,
@@ -1272,12 +1272,12 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
                         }))
                     } else {
                         let tok_str = format!("{token:?}");
-                        let line_content = ctx.from_src(token.loc.line_span);
+                        let line_content = ctx.from_src(token.location.line_span);
 
                         Err(fmt_token_err!(
-                            token.loc.file_path.display(),
-                            token.loc.line,
-                            token.loc.col,
+                            token.location.file_path.display(),
+                            token.location.line,
+                            token.location.col,
                             tok_str,
                             tok_str.len() - 1,
                             line_content,
@@ -1462,7 +1462,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                         tok.ty
                 {
                     let tok_str = format!("{tok:?}");
-                    let line_content = ctx.from_src(tok.loc.line_span);
+                    let line_content = ctx.from_src(tok.location.line_span);
 
                     let err_msg = if tok.ty == TokenType::Operator(OperatorKind::Increment) {
                         "lvalue required as increment operand"
@@ -1471,9 +1471,9 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     };
 
                     Err(fmt_token_err!(
-                        tok.loc.file_path.display(),
-                        tok.loc.line,
-                        tok.loc.col,
+                        tok.location.file_path.display(),
+                        tok.location.line,
+                        tok.location.col,
                         tok_str,
                         tok_str.len() - 1,
                         line_content,
@@ -1539,7 +1539,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     && !matches!(inner, Expression::Var { .. })
                 {
                     let tok_str = format!("{token:?}");
-                    let line_content = ctx.from_src(token.loc.line_span);
+                    let line_content = ctx.from_src(token.location.line_span);
 
                     let err_msg = if matches!(unop, UnaryOperator::Increment) {
                         "lvalue required as increment operand"
@@ -1548,9 +1548,9 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     };
 
                     return Err(fmt_token_err!(
-                        token.loc.file_path.display(),
-                        token.loc.line,
-                        token.loc.col,
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
                         tok_str,
                         tok_str.len() - 1,
                         line_content,
@@ -1592,7 +1592,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                         })
                     } else {
                         let tok_str = format!("{token:?}");
-                        let line_content = ctx.from_src(token.loc.line_span);
+                        let line_content = ctx.from_src(token.location.line_span);
 
                         let err_msg = if matches!(unop, UnaryOperator::Increment) {
                             "lvalue required as increment operand"
@@ -1601,9 +1601,9 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                         };
 
                         Err(fmt_token_err!(
-                            token.loc.file_path.display(),
-                            token.loc.line,
-                            token.loc.col,
+                            token.location.file_path.display(),
+                            token.location.line,
+                            token.location.col,
                             tok_str,
                             tok_str.len() - 1,
                             line_content,
@@ -1616,7 +1616,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
             }
             t => {
                 let tok_str = format!("{t:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 let err_msg = if t == TokenType::RParen {
                     format!("expected expression before '{tok_str}' token")
@@ -1625,9 +1625,9 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 };
 
                 Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -1694,12 +1694,12 @@ fn parse_ident<'a, I: Iterator<Item = Result<Token<'a>>>>(
             TokenType::Ident(s) => Ok((s.to_string(), token)),
             t => {
                 let tok_str = format!("{t:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -1730,12 +1730,12 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
             Ok(ty) => ty,
             Err(t) => {
                 let tok_str = format!("{t:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 return Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -1753,12 +1753,12 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
             let _ = iter.next();
 
             let tok_str = format!("{token:?}");
-            let line_content = ctx.from_src(token.loc.line_span);
+            let line_content = ctx.from_src(token.location.line_span);
 
             return Err(fmt_token_err!(
-                token.loc.file_path.display(),
-                token.loc.line,
-                token.loc.col,
+                token.location.file_path.display(),
+                token.location.line,
+                token.location.col,
                 tok_str,
                 tok_str.len() - 1,
                 line_content,
@@ -1791,12 +1791,12 @@ fn expect_token<'a, I: Iterator<Item = Result<Token<'a>>>>(
             return Ok(());
         } else {
             let tok_str = format!("{token:?}");
-            let line_content = ctx.from_src(token.loc.line_span);
+            let line_content = ctx.from_src(token.location.line_span);
 
             return Err(fmt_token_err!(
-                token.loc.file_path.display(),
-                token.loc.line,
-                token.loc.col,
+                token.location.file_path.display(),
+                token.location.line,
+                token.location.col,
                 tok_str,
                 tok_str.len() - 1,
                 line_content,

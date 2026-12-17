@@ -644,6 +644,7 @@ fn generate_mir_operand<'a>(val: &'a ir::Value<'_>) -> Operand<'a> {
     match val {
         ir::Value::Constant(v) => match v {
             types::ConstantValue::Int(i) => Operand::Imm32(*i),
+            types::ConstantValue::Long(_) => todo!(),
         },
         ir::Value::Var { ident } => Operand::Symbol {
             ident: ident.borrow(),

@@ -1,4 +1,4 @@
-use std::ffi::c_int;
+use std::ffi::{c_int, c_long};
 use std::fmt;
 
 use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
@@ -7,6 +7,7 @@ use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Type {
     Int,
+    Long,
     Fn { params: Vec<Type>, ret: Box<Type> },
 }
 
@@ -16,6 +17,7 @@ impl<'a> TryFrom<Token<'a>> for Type {
     fn try_from(token: Token<'a>) -> Result<Self, Self::Error> {
         match token.ty {
             TokenType::Keyword(Reserved::Int) => Ok(Self::Int),
+            TokenType::Keyword(Reserved::Long) => Ok(Self::Long),
             _ => Err(token),
         }
     }
@@ -25,6 +27,7 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Type::Int => write!(f, "Int"),
+            Type::Long => write!(f, "Long"),
             Type::Fn { .. } => write!(f, "Fn"),
         }
     }
@@ -35,18 +38,22 @@ impl fmt::Display for Type {
 pub enum ConstantValue {
     /// Signed 32-bit integer constant.
     Int(c_int),
+    /// Signed 64-bit integer constant.
+    Long(c_long),
 }
 
 impl ConstantValue {
     pub const fn ty(self) -> Type {
         match self {
-            ConstantValue::Int(_) => Type::Int,
+            Self::Int(_) => Type::Int,
+            Self::Long(_) => Type::Long,
         }
     }
 
     pub const fn as_i64(self) -> i64 {
         match self {
             Self::Int(i) => i as i64,
+            Self::Long(i) => i,
         }
     }
 }
@@ -55,6 +62,7 @@ impl fmt::Display for ConstantValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Int(i) => write!(f, "{i}"),
+            Self::Long(i) => write!(f, "{i}"),
         }
     }
 }

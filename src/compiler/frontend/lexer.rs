@@ -2,7 +2,7 @@
 //!
 //! Compiler pass that tokenizes a _C_ translation unit.
 
-use std::ffi::c_int;
+use std::ffi::{c_int, c_long};
 use std::fmt;
 use std::path::Path;
 use std::range::Range;
@@ -14,6 +14,7 @@ use crate::{Context, Result, fmt_token_err};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Reserved {
     Int,
+    Long,
     Void,
     Return,
     If,
@@ -35,6 +36,7 @@ impl Reserved {
     const fn as_str(self) -> &'static str {
         match self {
             Reserved::Int => "int",
+            Reserved::Long => "long",
             Reserved::Void => "void",
             Reserved::Return => "return",
             Reserved::If => "if",
@@ -56,6 +58,7 @@ impl Reserved {
     fn contains(s: &str) -> Option<Self> {
         match s {
             "int" => Some(Reserved::Int),
+            "long" => Some(Reserved::Long),
             "void" => Some(Reserved::Void),
             "return" => Some(Reserved::Return),
             "if" => Some(Reserved::If),
@@ -325,13 +328,13 @@ impl fmt::Display for Location {
 /// Lexical token with its source location and type.
 #[derive(Clone, Copy)]
 pub struct Token<'a> {
-    pub loc: Location,
+    pub location: Location,
     pub ty: TokenType<'a>,
 }
 
 impl fmt::Display for Token<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}\t\t{}", self.loc, self.ty)
+        write!(f, "{}\t\t{}", self.location, self.ty)
     }
 }
 
@@ -384,11 +387,11 @@ impl<'a> Lexer<'a> {
         Reserved::contains(token).map_or_else(
             || Token {
                 ty: TokenType::Ident(token),
-                loc: self.token_location(col),
+                location: self.token_location(col),
             },
             |kw| Token {
                 ty: TokenType::Keyword(kw),
-                loc: self.token_location(col),
+                location: self.token_location(col),
             },
         )
     }
@@ -407,7 +410,7 @@ impl<'a> Lexer<'a> {
             self.cur += 1;
         }
 
-        if self.first().is_ascii_alphabetic() || self.first() == b'\'' {
+        if (self.first().is_ascii_alphabetic() || self.first() == b'_') && !self.is_valid_suffix() {
             let const_len = self.cur - token_start;
             let const_end = self.cur;
 
@@ -431,36 +434,69 @@ impl<'a> Lexer<'a> {
 
         let token = self.ctx.from_src(Range::from(token_start..self.cur));
 
-        let val = match token.parse::<c_int>() {
-            Ok(i) => ConstantValue::Int(i),
-            Err(_) => {
-                if token.is_empty() {
-                    return Err(fmt_token_err!(
-                        self.ctx.in_path.display(),
-                        self.line,
-                        col,
-                        token,
-                        token.len(),
-                        self.ctx.from_src(Range::from(self.bol..self.line_end)),
-                        "expected integer constant"
-                    ));
-                } else {
-                    return Err(fmt_token_err!(
-                        self.ctx.in_path.display(),
-                        self.line,
-                        col,
-                        token,
-                        token.len() - 1,
-                        self.ctx.from_src(Range::from(self.bol..self.line_end)),
-                        "integer constant is too large for size `int` (32-bit signed)"
-                    ));
+        let int = if matches!(self.first(), b'l' | b'L') {
+            self.cur += 1;
+
+            if self.has_next() && (self.first().is_ascii_alphabetic() || self.first() == b'_') {
+                let suffix_start = self.cur - 1;
+                let suffix_len = suffix_start - token_start;
+
+                while self.has_next()
+                    && (self.first().is_ascii_alphabetic() || self.first() == b'_')
+                {
+                    self.cur += 1;
                 }
+
+                let suffix = self.ctx.from_src(Range::from(suffix_start..self.cur));
+                let line_content = self.ctx.from_src(Range::from(self.bol..self.line_end));
+
+                return Err(fmt_token_err!(
+                    self.ctx.in_path.display(),
+                    self.line,
+                    col + suffix_len,
+                    suffix,
+                    suffix.len() - 1,
+                    line_content,
+                    "invalid suffix '{suffix}' on integer constant"
+                ));
+            }
+
+            let Ok(i) = token.parse::<c_long>() else {
+                return Err(fmt_token_err!(
+                    self.ctx.in_path.display(),
+                    self.line,
+                    col,
+                    token,
+                    token.len() - 1,
+                    self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                    "integer constant is too large for type `long` (64-bit signed)"
+                ));
+            };
+
+            ConstantValue::Long(i)
+        } else {
+            match token.parse::<c_int>() {
+                Ok(i) => ConstantValue::Int(i),
+                Err(_) => match token.parse::<c_long>() {
+                    Ok(l) => ConstantValue::Long(l),
+                    Err(_) => {
+                        return Err(fmt_token_err!(
+                            self.ctx.in_path.display(),
+                            self.line,
+                            col,
+                            token,
+                            token.len() - 1,
+                            self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                            "integer constant is too large for type `long` (64-bit signed)"
+                        ));
+                    }
+                },
             }
         };
 
         Ok(Token {
-            ty: TokenType::Constant(val),
-            loc: self.token_location(col),
+            ty: TokenType::Constant(int),
+            location: self.token_location(col),
         })
     }
 
@@ -561,6 +597,12 @@ impl<'a> Lexer<'a> {
     const fn col(&self) -> usize {
         self.cur - self.bol + 1
     }
+
+    /// Returns `true` if the byte at the current cursor position represents a
+    /// valid constant suffix.
+    const fn is_valid_suffix(&self) -> bool {
+        matches!(self.first(), b'l' | b'L')
+    }
 }
 
 impl<'a> Iterator for Lexer<'a> {
@@ -596,7 +638,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::Operator(OperatorKind::BitNot),
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b'-' => {
@@ -607,19 +649,19 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Decrement),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else if self.has_next() && self.first() == b'=' {
                         self.cur += 1;
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::AssignMinus),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Minus),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -631,19 +673,19 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Increment),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else if self.has_next() && self.first() == b'=' {
                         self.cur += 1;
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::AssignPlus),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Plus),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -655,12 +697,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::AssignAsterisk),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Asterisk),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -672,12 +714,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::AssignDivision),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Division),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -689,12 +731,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::AssignRemainder),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Remainder),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -706,19 +748,19 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::LogAnd),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else if self.has_next() && self.first() == b'=' {
                         self.cur += 1;
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::AssignAmpersand),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Ampersand),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -730,19 +772,19 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::LogOr),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else if self.has_next() && self.first() == b'=' {
                         self.cur += 1;
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::AssignBitOr),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::BitOr),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -754,12 +796,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::AssignBitXor),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::BitXor),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -774,12 +816,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                             return Some(Ok(Token {
                                 ty: TokenType::Operator(OperatorKind::AssignShiftLeft),
-                                loc: self.token_location(col),
+                                location: self.token_location(col),
                             }));
                         } else {
                             return Some(Ok(Token {
                                 ty: TokenType::Operator(OperatorKind::ShiftLeft),
-                                loc: self.token_location(col),
+                                location: self.token_location(col),
                             }));
                         }
                     } else if self.has_next() && self.first() == b'=' {
@@ -787,12 +829,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::LessThanEq),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::LessThan),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -807,12 +849,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                             return Some(Ok(Token {
                                 ty: TokenType::Operator(OperatorKind::AssignShiftRight),
-                                loc: self.token_location(col),
+                                location: self.token_location(col),
                             }));
                         } else {
                             return Some(Ok(Token {
                                 ty: TokenType::Operator(OperatorKind::ShiftRight),
-                                loc: self.token_location(col),
+                                location: self.token_location(col),
                             }));
                         }
                     } else if self.has_next() && self.first() == b'=' {
@@ -820,12 +862,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::GreaterThanEq),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::GreaterThan),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -837,12 +879,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::NotEq),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::LogNot),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -854,12 +896,12 @@ impl<'a> Iterator for Lexer<'a> {
 
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Eq),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     } else {
                         return Some(Ok(Token {
                             ty: TokenType::Operator(OperatorKind::Assign),
-                            loc: self.token_location(col),
+                            location: self.token_location(col),
                         }));
                     }
                 }
@@ -868,7 +910,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::LParen,
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b')' => {
@@ -876,7 +918,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::RParen,
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b'{' => {
@@ -884,7 +926,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::LBrace,
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b'}' => {
@@ -892,7 +934,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::RBrace,
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b';' => {
@@ -900,7 +942,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::Semicolon,
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b'?' => {
@@ -908,7 +950,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::Question,
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b':' => {
@@ -916,7 +958,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::Colon,
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b',' => {
@@ -924,7 +966,7 @@ impl<'a> Iterator for Lexer<'a> {
 
                     return Some(Ok(Token {
                         ty: TokenType::Comma,
-                        loc: self.token_location(col),
+                        location: self.token_location(col),
                     }));
                 }
                 b => {

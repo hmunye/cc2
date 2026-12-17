@@ -298,12 +298,12 @@ fn resolve_variable(
                     SymbolState::Initialized(StaticInit::from(*v))
                 } else {
                     let tok_str = format!("{token:?}");
-                    let line_content = ctx.from_src(token.loc.line_span);
+                    let line_content = ctx.from_src(token.location.line_span);
 
                     return Err(fmt_token_err!(
-                        token.loc.file_path.display(),
-                        token.loc.line,
-                        token.loc.col,
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
                         tok_str,
                         tok_str.len() - 1,
                         line_content,
@@ -331,7 +331,7 @@ fn resolve_variable(
             Ok(linkage) => linkage,
             Err(status) => {
                 let tok_str = format!("{token:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 let msg = match status {
                     ConflictStatus::Var => {
@@ -393,9 +393,9 @@ fn resolve_variable(
                 };
 
                 return Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -428,12 +428,12 @@ fn resolve_function(
 
     if !resolver.scope.is_at_file_scope() && body.is_some() {
         let tok_str = format!("{token:?}");
-        let line_content = ctx.from_src(token.loc.line_span);
+        let line_content = ctx.from_src(token.location.line_span);
 
         return Err(fmt_token_err!(
-            token.loc.file_path.display(),
-            token.loc.line,
-            token.loc.col,
+            token.location.file_path.display(),
+            token.location.line,
+            token.location.col,
             tok_str,
             tok_str.len() - 1,
             line_content,
@@ -446,12 +446,12 @@ fn resolve_function(
         Some(StorageClass::Static) => {
             if !resolver.scope.is_at_file_scope() {
                 let tok_str = format!("{token:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 return Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -475,7 +475,7 @@ fn resolve_function(
         Ok(linkage) => linkage,
         Err(status) => {
             let tok_str = format!("{token:?}");
-            let line_content = ctx.from_src(token.loc.line_span);
+            let line_content = ctx.from_src(token.location.line_span);
 
             let msg = match status {
                 ConflictStatus::Fn => {
@@ -494,9 +494,9 @@ fn resolve_function(
             };
 
             return Err(fmt_token_err!(
-                token.loc.file_path.display(),
-                token.loc.line,
-                token.loc.col,
+                token.location.file_path.display(),
+                token.location.line,
+                token.location.col,
                 tok_str,
                 tok_str.len() - 1,
                 line_content,
@@ -523,12 +523,12 @@ fn resolve_function(
             );
 
             let tok_str = format!("{token:?}");
-            let line_content = ctx.from_src(token.loc.line_span);
+            let line_content = ctx.from_src(token.location.line_span);
 
             return Err(fmt_token_err!(
-                token.loc.file_path.display(),
-                token.loc.line,
-                token.loc.col,
+                token.location.file_path.display(),
+                token.location.line,
+                token.location.col,
                 tok_str,
                 tok_str.len() - 1,
                 line_content,
@@ -679,12 +679,12 @@ fn resolve_expression(
                 *ident = bind_info.canonical;
             } else {
                 let tok_str = format!("{token:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 return Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -709,12 +709,12 @@ fn resolve_expression(
                 resolve_expression(rvalue, ctx, resolver)
             } else {
                 let tok_str = format!("{token:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
@@ -743,12 +743,12 @@ fn resolve_expression(
                 }
             } else {
                 let tok_str = format!("{token:?}");
-                let line_content = ctx.from_src(token.loc.line_span);
+                let line_content = ctx.from_src(token.location.line_span);
 
                 return Err(fmt_token_err!(
-                    token.loc.file_path.display(),
-                    token.loc.line,
-                    token.loc.col,
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
                     tok_str,
                     tok_str.len() - 1,
                     line_content,

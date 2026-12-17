@@ -193,12 +193,12 @@ fn resolve_statement<'a>(
                         *label = case_label;
                     } else {
                         let tok_str = format!("{token:?}");
-                        let line_content = ctx.from_src(token.loc.line_span);
+                        let line_content = ctx.from_src(token.location.line_span);
 
                         return Err(fmt_token_err!(
-                            token.loc.file_path.display(),
-                            token.loc.line,
-                            token.loc.col,
+                            token.location.file_path.display(),
+                            token.location.line,
+                            token.location.col,
                             tok_str,
                             tok_str.len() - 1,
                             line_content,
@@ -207,12 +207,12 @@ fn resolve_statement<'a>(
                     }
                 } else {
                     let tok_str = format!("{token:?}");
-                    let line_content = ctx.from_src(token.loc.line_span);
+                    let line_content = ctx.from_src(token.location.line_span);
 
                     return Err(fmt_token_err!(
-                        token.loc.file_path.display(),
-                        token.loc.line,
-                        token.loc.col,
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
                         tok_str,
                         tok_str.len() - 1,
                         line_content,
@@ -228,12 +228,12 @@ fn resolve_statement<'a>(
                         *label = default_label;
                     } else {
                         let tok_str = format!("{token:?}");
-                        let line_content = ctx.from_src(token.loc.line_span);
+                        let line_content = ctx.from_src(token.location.line_span);
 
                         return Err(fmt_token_err!(
-                            token.loc.file_path.display(),
-                            token.loc.line,
-                            token.loc.col,
+                            token.location.file_path.display(),
+                            token.location.line,
+                            token.location.col,
                             tok_str,
                             tok_str.len() - 1,
                             line_content,
@@ -242,12 +242,12 @@ fn resolve_statement<'a>(
                     }
                 } else {
                     let tok_str = format!("{token:?}");
-                    let line_content = ctx.from_src(token.loc.line_span);
+                    let line_content = ctx.from_src(token.location.line_span);
 
                     return Err(fmt_token_err!(
-                        token.loc.file_path.display(),
-                        token.loc.line,
-                        token.loc.col,
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
                         tok_str,
                         tok_str.len() - 1,
                         line_content,
