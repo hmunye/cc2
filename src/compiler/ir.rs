@@ -284,7 +284,6 @@ impl<'a> TACBuilder<'a> {
 /// # Panics
 ///
 /// Panics if the _AST_ is malformed.
-#[must_use]
 pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a> {
     let mut program = vec![];
     let mut builder = TACBuilder::default();
@@ -688,13 +687,17 @@ fn generate_ir_function<'a>(
 fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder<'a>) -> Value<'a> {
     match expr {
         ast::Expression::Constant(v) => Value::Constant(*v),
-        ast::Expression::Var { ident: (ident, _) } => Value::Var {
+        ast::Expression::Var {
+            ident: (ident, _), ..
+        } => Value::Var {
             ident: Cow::Borrowed(ident),
         },
+        ast::Expression::Cast { .. } => todo!(),
         ast::Expression::Unary {
             op,
             expr,
             is_prefix,
+            ..
         } => {
             let tmp = builder.new_tmp();
             let src = generate_ir_value(expr, builder);
@@ -868,7 +871,10 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
             }
         }
         ast::Expression::Assignment { lvalue, rvalue, .. } => {
-            let ast::Expression::Var { ident: (ident, _) } = &**lvalue else {
+            let ast::Expression::Var {
+                ident: (ident, _), ..
+            } = &**lvalue
+            else {
                 panic!("lvalue of an expression should be a variable");
             };
 
@@ -889,6 +895,7 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
             cond,
             second,
             third,
+            ..
         } => {
             let tmp = builder.new_tmp();
 
@@ -930,6 +937,7 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
         ast::Expression::FnCall {
             ident: (ident, _),
             args,
+            ..
         } => {
             let tmp = builder.new_tmp();
             let mut ir_args = Vec::with_capacity(args.len());

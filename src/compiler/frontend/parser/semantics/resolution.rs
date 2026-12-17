@@ -674,6 +674,7 @@ fn resolve_expression(
     match expr {
         Expression::Var {
             ident: (ident, token),
+            ..
         } => {
             if let Some(bind_info) = resolver.resolve_ident(ident) {
                 *ident = bind_info.canonical;
@@ -694,7 +695,9 @@ fn resolve_expression(
 
             Ok(())
         }
-        Expression::Unary { expr, .. } => resolve_expression(expr, ctx, resolver),
+        Expression::Cast { expr, .. } | Expression::Unary { expr, .. } => {
+            resolve_expression(expr, ctx, resolver)
+        }
         Expression::Binary { lhs, rhs, .. } => {
             resolve_expression(lhs, ctx, resolver)?;
             resolve_expression(rhs, ctx, resolver)
@@ -703,6 +706,7 @@ fn resolve_expression(
             lvalue,
             rvalue,
             token,
+            ..
         } => {
             if let Expression::Var { .. } = **lvalue {
                 resolve_expression(lvalue, ctx, resolver)?;
@@ -726,6 +730,7 @@ fn resolve_expression(
             cond,
             second,
             third,
+            ..
         } => {
             resolve_expression(cond, ctx, resolver)?;
             resolve_expression(second, ctx, resolver)?;
@@ -734,6 +739,7 @@ fn resolve_expression(
         Expression::FnCall {
             ident: (ident, token),
             args,
+            ..
         } => {
             if let Some(info) = resolver.resolve_ident(ident) {
                 *ident = info.canonical;

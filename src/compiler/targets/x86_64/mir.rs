@@ -306,7 +306,6 @@ pub enum BinaryOperator {
 
 /// Generates x86-64 machine intermediate representation (_MIR_) from an
 /// intermediate representation (_IR_).
-#[must_use]
 pub fn generate_mir<'a>(ir: &'a IR<'_>, table: &SymbolTable) -> MIRx86<'a> {
     let mut program = Vec::with_capacity(ir.program.len());
     let mut fn_locals = HashSet::new();

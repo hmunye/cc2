@@ -10,7 +10,6 @@ pub struct Scope {
 impl Scope {
     pub const FILE_SCOPE: usize = 0;
 
-    #[must_use]
     pub fn new() -> Self {
         Scope {
             active_scopes: vec![Self::FILE_SCOPE],

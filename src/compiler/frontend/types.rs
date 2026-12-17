@@ -11,6 +11,17 @@ pub enum Type {
     Fn { params: Vec<Type>, ret: Box<Type> },
 }
 
+impl Type {
+    /// Returns the common `Type` between the two provided.
+    pub fn common_type(&self, ty: &Type) -> Type {
+        match (self, &ty) {
+            (Type::Int, Type::Int) => Type::Int,
+            (Type::Int | Type::Long, Type::Long) | (Type::Long, Type::Int) => Type::Long,
+            _ => panic!("no common type for {self:?} and {ty:?}"),
+        }
+    }
+}
+
 impl<'a> TryFrom<Token<'a>> for Type {
     type Error = Token<'a>;
 

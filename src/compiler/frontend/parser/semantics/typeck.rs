@@ -4,8 +4,8 @@
 //! declarations within an _AST_.
 
 use crate::compiler::frontend::ast::{
-    AST, Block, BlockItem, Declaration, Expression, ForInit, Function, LabeledStatement, Statement,
-    StorageClass,
+    AST, BinaryOperator, Block, BlockItem, Declaration, Expression, ForInit, Function,
+    LabeledStatement, Statement, StorageClass, UnaryOperator,
 };
 use crate::compiler::frontend::parser::SymbolTable;
 use crate::compiler::frontend::types::Type;
@@ -155,6 +155,14 @@ fn resolve_statement(
         Statement::Return(expr) | Statement::Expression(expr) => {
             *expr = resolve_expression(expr, ctx, table)?;
 
+            let entry = table
+                .get(fn_ident)
+                .expect("identifier should be in symbol table after symbol resolution");
+
+            if let Type::Fn { ret, .. } = &entry.ty {
+                *expr = expr.clone().cast_to((**ret).clone());
+            }
+
             Ok(())
         }
         Statement::If {
@@ -259,6 +267,7 @@ fn resolve_expression<'a>(
     match expr {
         Expression::Constant(_) => Ok(expr.clone()),
         Expression::Var {
+            ty,
             ident: (ident, token),
         } => {
             let entry = table
@@ -280,26 +289,73 @@ fn resolve_expression<'a>(
                 ));
             }
 
+            *ty = entry.ty.clone();
+
             Ok(expr.clone())
         }
-        Expression::Unary { expr: e, .. } => {
+        Expression::Cast { expr: e, .. } => {
             **e = resolve_expression(e, ctx, table)?;
 
             Ok(expr.clone())
         }
-        Expression::Binary { lhs, rhs, .. } => {
-            **lhs = resolve_expression(lhs, ctx, table)?;
-            **rhs = resolve_expression(rhs, ctx, table)?;
+        Expression::Unary {
+            ty, op, expr: e, ..
+        } => {
+            **e = resolve_expression(e, ctx, table)?;
+
+            // NOTE: Assumes the placeholder type assigned to expressions is
+            // `Type::Int`.
+            if !matches!(op, UnaryOperator::Not) {
+                *ty = e.ty();
+            }
 
             Ok(expr.clone())
         }
-        Expression::Assignment { lvalue, rvalue, .. } => {
+        Expression::Binary { ty, op, lhs, rhs } => {
+            **lhs = resolve_expression(lhs, ctx, table)?;
+            **rhs = resolve_expression(rhs, ctx, table)?;
+
+            if matches!(op, BinaryOperator::LogAnd | BinaryOperator::LogOr) {
+                *ty = Type::Int;
+
+                return Ok(expr.clone());
+            }
+
+            let common_ty = lhs.ty().common_type(&rhs.ty());
+
+            **lhs = lhs.clone().cast_to(common_ty.clone());
+            **rhs = rhs.clone().cast_to(common_ty.clone());
+
+            if matches!(
+                op,
+                BinaryOperator::Add
+                    | BinaryOperator::Subtract
+                    | BinaryOperator::Multiply
+                    | BinaryOperator::Divide
+                    | BinaryOperator::Modulo
+            ) {
+                *ty = common_ty;
+            } else {
+                *ty = Type::Int;
+            }
+
+            Ok(expr.clone())
+        }
+        Expression::Assignment {
+            ty, lvalue, rvalue, ..
+        } => {
             **lvalue = resolve_expression(lvalue, ctx, table)?;
-            **rvalue = resolve_expression(rvalue, ctx, table)?;
+
+            let lval_ty = lvalue.ty();
+
+            **rvalue = resolve_expression(rvalue, ctx, table)?.cast_to(lval_ty.clone());
+
+            *ty = lval_ty;
 
             Ok(expr.clone())
         }
         Expression::Conditional {
+            ty,
             cond,
             second,
             third,
@@ -308,9 +364,17 @@ fn resolve_expression<'a>(
             **second = resolve_expression(second, ctx, table)?;
             **third = resolve_expression(third, ctx, table)?;
 
+            let common_ty = second.ty().common_type(&third.ty());
+
+            **second = second.clone().cast_to(common_ty.clone());
+            **third = third.clone().cast_to(common_ty.clone());
+
+            *ty = common_ty;
+
             Ok(expr.clone())
         }
         Expression::FnCall {
+            ty,
             ident: (ident, token),
             args,
         } => {
@@ -318,7 +382,7 @@ fn resolve_expression<'a>(
                 .get(ident)
                 .expect("identifier should be in symbol table after symbol resolution");
 
-            if let Type::Fn { params, .. } = &entry.ty {
+            if let Type::Fn { params, ret } = &entry.ty {
                 let args_len = args.len();
 
                 if params.len() != args_len {
@@ -348,9 +412,11 @@ fn resolve_expression<'a>(
                     ));
                 }
 
-                for expr in args.iter_mut() {
-                    *expr = resolve_expression(expr, ctx, table)?;
+                for (arg_expr, param_ty) in args.iter_mut().zip(params.iter()) {
+                    *arg_expr = resolve_expression(arg_expr, ctx, table)?.cast_to(param_ty.clone());
                 }
+
+                *ty = *ret.clone();
 
                 Ok(expr.clone())
             } else {
