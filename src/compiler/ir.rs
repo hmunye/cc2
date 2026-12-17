@@ -9,7 +9,7 @@ use std::{fmt, mem};
 use crate::compiler::frontend::ast::{self, BinaryOperator, StorageClass, UnaryOperator};
 use crate::compiler::frontend::parser::SymbolTable;
 use crate::compiler::frontend::parser::semantics::{
-    Linkage, StaticInit, StorageDuration, SymbolState,
+    Linkage, StaticInit, StorageDuration, SymbolInfo, SymbolState,
 };
 use crate::compiler::frontend::types::{ConstantValue, Type};
 
@@ -36,6 +36,7 @@ impl fmt::Display for IR<'_> {
 pub enum Item<'a> {
     Fn(Function<'a>),
     Static {
+        ty: Type,
         ident: &'a str,
         init: StaticInit,
         is_global: bool,
@@ -47,12 +48,13 @@ impl fmt::Display for Item<'_> {
         match self {
             Item::Fn(func) => write!(f, "{func}"),
             Item::Static {
+                ty,
                 ident,
                 init,
                 is_global,
             } => write!(
                 f,
-                "Static ({}) {ident:?} = {init}",
+                "Static ({}) {ty} {ident:?} = {init}",
                 if *is_global { "G" } else { "L" }
             ),
         }
@@ -91,6 +93,14 @@ impl fmt::Display for Function<'_> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Instruction<'a> {
     Return(Value<'a>),
+    SignExtend {
+        src: Value<'a>,
+        dst: Value<'a>,
+    },
+    Truncate {
+        src: Value<'a>,
+        dst: Value<'a>,
+    },
     Unary {
         op: UnaryOperator,
         src: Value<'a>,
@@ -159,17 +169,26 @@ impl fmt::Display for Instruction<'_> {
                     width = width
                 )
             }
-            Instruction::Copy { src, dst } => {
+            Instruction::Copy { src, dst }
+            | Instruction::SignExtend { src, dst }
+            | Instruction::Truncate { src, dst } => {
                 let src_str = format!("{src}");
                 let len = src_str.len();
 
                 let max_width: usize = 32;
                 let width = max_width.saturating_sub(len);
 
+                let inst = match self {
+                    Instruction::Copy { .. } => "Copy",
+                    Instruction::SignExtend { .. } => "SignExtend",
+                    Instruction::Truncate { .. } => "Truncate",
+                    _ => unreachable!(),
+                };
+
                 write!(
                     f,
                     "{:<17}{src_str} {:>width$}  {dst}",
-                    "Copy",
+                    inst,
                     "->",
                     width = width
                 )
@@ -250,6 +269,28 @@ struct TACBuilder<'a> {
 }
 
 impl<'a> TACBuilder<'a> {
+    /// Generates a new _IR_ variable with the given type, recording it in the
+    /// provided symbol table.
+    fn new_var<'b>(&mut self, ty: Type, table: &mut SymbolTable) -> Value<'b> {
+        let tmp = self.new_tmp();
+        let dst = Value::Var {
+            ident: Cow::Owned(tmp.clone()),
+        };
+
+        table.insert(
+            tmp,
+            SymbolInfo {
+                state: SymbolState::Declared,
+                linkage: None,
+                ty,
+                duration: None,
+                is_emitted: true,
+            },
+        );
+
+        dst
+    }
+
     /// Generates a unique temporary variable identifier.
     fn new_tmp(&mut self) -> String {
         // The `.` separator prevents collisions with user-defined identifiers.
@@ -315,6 +356,7 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
                 };
 
                 program.push(Item::Static {
+                    ty: info.ty.clone(),
                     ident,
                     init,
                     is_global: info.linkage == Some(Linkage::External),
@@ -347,6 +389,7 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
         };
 
         program.push(Item::Static {
+            ty: info.ty.clone(),
             ident,
             init,
             is_global: false,
@@ -360,12 +403,12 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
 fn generate_ir_function<'a>(
     f: &'a ast::Function<'_>,
     builder: &mut TACBuilder<'a>,
-    table: &SymbolTable,
+    table: &mut SymbolTable,
 ) -> Function<'a> {
     fn process_block<'a>(
         block: &'a ast::Block<'_>,
         builder: &mut TACBuilder<'a>,
-        table: &SymbolTable,
+        table: &mut SymbolTable,
     ) {
         for item in &block.items {
             match item {
@@ -378,22 +421,22 @@ fn generate_ir_function<'a>(
     fn process_statement<'a>(
         stmt: &'a ast::Statement<'_>,
         builder: &mut TACBuilder<'a>,
-        table: &SymbolTable,
+        table: &mut SymbolTable,
     ) {
         match stmt {
             ast::Statement::Return(expr) => {
-                let val = generate_ir_value(expr, builder);
+                let val = generate_ir_value(expr, builder, table);
                 builder.instructions.push(Instruction::Return(val));
             }
             ast::Statement::Expression(expr) => {
-                let _ = generate_ir_value(expr, builder);
+                let _ = generate_ir_value(expr, builder, table);
             }
             ast::Statement::If {
                 cond,
                 then,
                 opt_else,
             } => {
-                let cond = generate_ir_value(cond, builder);
+                let cond = generate_ir_value(cond, builder, table);
                 let e_lbl = builder.new_label("if.end");
 
                 if let Some(stmt) = opt_else {
@@ -458,7 +501,7 @@ fn generate_ir_function<'a>(
 
                 builder.instructions.push(Instruction::Label(cont_label));
 
-                let cond = generate_ir_value(cond, builder);
+                let cond = generate_ir_value(cond, builder, table);
 
                 builder.instructions.extend([
                     Instruction::JumpIfNotZero {
@@ -476,7 +519,7 @@ fn generate_ir_function<'a>(
                     .instructions
                     .push(Instruction::Label(cont_label.clone()));
 
-                let cond = generate_ir_value(cond, builder);
+                let cond = generate_ir_value(cond, builder, table);
 
                 builder.instructions.push(Instruction::JumpIfZero {
                     cond,
@@ -501,7 +544,7 @@ fn generate_ir_function<'a>(
                     ast::ForInit::Decl(decl) => process_declaration(decl, builder, table),
                     ast::ForInit::Expr(opt_expr) => {
                         if let Some(expr) = opt_expr {
-                            let _ = generate_ir_value(expr, builder);
+                            let _ = generate_ir_value(expr, builder, table);
                         }
                     }
                 }
@@ -521,7 +564,7 @@ fn generate_ir_function<'a>(
                 // Can achieve the same semantics by not including the jump
                 // instruction, since a nonzero constant would never equal zero.
                 if let Some(cond) = cond {
-                    let cond = generate_ir_value(cond, builder);
+                    let cond = generate_ir_value(cond, builder, table);
 
                     builder.instructions.push(Instruction::JumpIfZero {
                         cond,
@@ -534,7 +577,7 @@ fn generate_ir_function<'a>(
                 builder.instructions.push(Instruction::Label(cont_label));
 
                 if let Some(post) = post {
-                    let _ = generate_ir_value(post, builder);
+                    let _ = generate_ir_value(post, builder, table);
                 }
 
                 builder.instructions.extend([
@@ -549,7 +592,7 @@ fn generate_ir_function<'a>(
                 default_label,
                 switch_label,
             } => {
-                let lhs = generate_ir_value(cond, builder);
+                let lhs = generate_ir_value(cond, builder, table);
 
                 // Generate dispatch instructions only when the switch has at
                 // least one `case` or `default` label.
@@ -557,13 +600,10 @@ fn generate_ir_function<'a>(
                     let break_label = format!("break_{switch_label}");
 
                     for case in cases {
-                        let tmp = builder.new_tmp();
-
-                        let dst = Value::Var {
-                            ident: Cow::Owned(tmp),
-                        };
-
-                        let rhs = generate_ir_value(&case.expr, builder);
+                        // Equality comparisons always produce type `int`,
+                        // regardless of operand types.
+                        let dst = builder.new_var(Type::Int, table);
+                        let rhs = generate_ir_value(&case.expr, builder, table);
 
                         builder.instructions.extend([
                             Instruction::Binary {
@@ -601,7 +641,7 @@ fn generate_ir_function<'a>(
     fn process_declaration<'a>(
         decl: &'a ast::Declaration<'_>,
         builder: &mut TACBuilder<'a>,
-        table: &SymbolTable,
+        table: &mut SymbolTable,
     ) {
         if let ast::Declaration::Var {
             specs,
@@ -623,7 +663,7 @@ fn generate_ir_function<'a>(
                 }
                 Some(StorageDuration::Automatic) => {
                     if let Some(init) = &init {
-                        let val = generate_ir_value(init, builder);
+                        let val = generate_ir_value(init, builder, table);
 
                         builder.instructions.push(Instruction::Copy {
                             src: val,
@@ -684,7 +724,11 @@ fn generate_ir_function<'a>(
 }
 
 /// Generates an _IR_ value from an _AST_ expression.
-fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder<'a>) -> Value<'a> {
+fn generate_ir_value<'a>(
+    expr: &'a ast::Expression<'_>,
+    builder: &mut TACBuilder<'a>,
+    table: &mut SymbolTable,
+) -> Value<'a> {
     match expr {
         ast::Expression::Constant(v) => Value::Constant(*v),
         ast::Expression::Var {
@@ -692,19 +736,36 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
         } => Value::Var {
             ident: Cow::Borrowed(ident),
         },
-        ast::Expression::Cast { .. } => todo!(),
+        ast::Expression::Cast { ty, expr } => {
+            let src = generate_ir_value(expr, builder, table);
+            if ty == &expr.ty() {
+                return src;
+            }
+
+            let dst = builder.new_var(ty.clone(), table);
+
+            if matches!(ty, Type::Long) {
+                builder.instructions.push(Instruction::SignExtend {
+                    src,
+                    dst: dst.clone(),
+                });
+            } else {
+                builder.instructions.push(Instruction::Truncate {
+                    src,
+                    dst: dst.clone(),
+                });
+            }
+
+            dst
+        }
         ast::Expression::Unary {
+            ty,
             op,
             expr,
             is_prefix,
-            ..
         } => {
-            let tmp = builder.new_tmp();
-            let src = generate_ir_value(expr, builder);
-
-            let dst = Value::Var {
-                ident: Cow::Owned(tmp),
-            };
+            let dst = builder.new_var(ty.clone(), table);
+            let src = generate_ir_value(expr, builder, table);
 
             match op {
                 UnaryOperator::Increment | UnaryOperator::Decrement => {
@@ -718,9 +779,13 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                         ),
                     };
 
-                    let tmp = builder.new_tmp();
-                    let tmp = Value::Var {
-                        ident: Cow::Owned(tmp),
+                    let tmp = builder.new_var(ty.clone(), table);
+
+                    #[allow(clippy::match_wildcard_for_single_variants)]
+                    let value = match ty {
+                        Type::Int => Value::Constant(ConstantValue::Int(1)),
+                        Type::Long => Value::Constant(ConstantValue::Long(1)),
+                        _ => unreachable!("increment/decrement requires an integer type"),
                     };
 
                     if *is_prefix {
@@ -728,7 +793,7 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                             Instruction::Binary {
                                 op,
                                 lhs: src.clone(),
-                                rhs: Value::Constant(ConstantValue::Int(1)),
+                                rhs: value,
                                 dst: tmp.clone(),
                             },
                             Instruction::Copy {
@@ -746,7 +811,7 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                             Instruction::Binary {
                                 op,
                                 lhs: src.clone(),
-                                rhs: Value::Constant(ConstantValue::Int(1)),
+                                rhs: value,
                                 dst: tmp.clone(),
                             },
                             // Previous value of `src` is moved to `dst`.
@@ -769,15 +834,11 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
 
             dst
         }
-        ast::Expression::Binary { op, lhs, rhs, .. } => {
+        ast::Expression::Binary { ty, op, lhs, rhs } => {
             match op {
                 ast::BinaryOperator::LogAnd | ast::BinaryOperator::LogOr => {
-                    let tmp = builder.new_tmp();
-                    let lhs = generate_ir_value(lhs, builder);
-
-                    let dst = Value::Var {
-                        ident: Cow::Owned(tmp),
-                    };
+                    let dst = builder.new_var(ty.clone(), table);
+                    let lhs = generate_ir_value(lhs, builder, table);
 
                     // Short-circuit `&&` when `lhs` evaluates to zero, skipping
                     // execution of the `rhs` instructions.
@@ -791,7 +852,7 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                         });
 
                         // Evaluate `rhs` iff `lhs` evaluates to non-zero.
-                        let rhs = generate_ir_value(rhs, builder);
+                        let rhs = generate_ir_value(rhs, builder, table);
 
                         builder.instructions.extend([
                             Instruction::JumpIfZero {
@@ -822,7 +883,7 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                         });
 
                         // Evaluate `rhs` iff `lhs` evaluates to zero.
-                        let rhs = generate_ir_value(rhs, builder);
+                        let rhs = generate_ir_value(rhs, builder, table);
 
                         builder.instructions.extend([
                             Instruction::JumpIfNotZero {
@@ -850,14 +911,10 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                     //
                     // If A is not sequenced before or after B, then A and B are
                     // unsequenced. Either operand may be evaluated first.
-                    let tmp = builder.new_tmp();
+                    let dst = builder.new_var(ty.clone(), table);
 
-                    let lhs = generate_ir_value(lhs, builder);
-                    let rhs = generate_ir_value(rhs, builder);
-
-                    let dst = Value::Var {
-                        ident: Cow::Owned(tmp),
-                    };
+                    let lhs = generate_ir_value(lhs, builder, table);
+                    let rhs = generate_ir_value(rhs, builder, table);
 
                     builder.instructions.push(Instruction::Binary {
                         op: *op,
@@ -882,7 +939,7 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                 ident: Cow::Borrowed(ident),
             };
 
-            let val = generate_ir_value(rvalue, builder);
+            let val = generate_ir_value(rvalue, builder, table);
 
             builder.instructions.push(Instruction::Copy {
                 src: val,
@@ -892,28 +949,24 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
             dst
         }
         ast::Expression::Conditional {
+            ty,
             cond,
             second,
             third,
-            ..
         } => {
-            let tmp = builder.new_tmp();
-
-            let dst = Value::Var {
-                ident: Cow::Owned(tmp),
-            };
+            let dst = builder.new_var(ty.clone(), table);
 
             let e_lbl = builder.new_label("cond.end");
             let rhs_lbl = builder.new_label("cond.false");
 
-            let cond = generate_ir_value(cond, builder);
+            let cond = generate_ir_value(cond, builder, table);
 
             builder.instructions.push(Instruction::JumpIfZero {
                 cond,
                 target: rhs_lbl.clone(),
             });
 
-            let second = generate_ir_value(second, builder);
+            let second = generate_ir_value(second, builder, table);
             builder.instructions.push(Instruction::Copy {
                 src: second,
                 dst: dst.clone(),
@@ -924,7 +977,7 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
                 Instruction::Label(rhs_lbl),
             ]);
 
-            let third = generate_ir_value(third, builder);
+            let third = generate_ir_value(third, builder, table);
             builder.instructions.push(Instruction::Copy {
                 src: third,
                 dst: dst.clone(),
@@ -935,18 +988,17 @@ fn generate_ir_value<'a>(expr: &'a ast::Expression<'_>, builder: &mut TACBuilder
             dst
         }
         ast::Expression::FnCall {
+            ty,
             ident: (ident, _),
             args,
-            ..
         } => {
-            let tmp = builder.new_tmp();
+            let dst = builder.new_var(ty.clone(), table);
             let mut ir_args = Vec::with_capacity(args.len());
 
-            let dst = Value::Var {
-                ident: Cow::Owned(tmp),
-            };
-
-            ir_args.extend(args.iter().map(|expr| generate_ir_value(expr, builder)));
+            ir_args.extend(
+                args.iter()
+                    .map(|expr| generate_ir_value(expr, builder, table)),
+            );
 
             builder.instructions.push(Instruction::FnCall {
                 ident: ident.as_str(),

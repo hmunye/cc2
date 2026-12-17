@@ -339,6 +339,7 @@ pub fn generate_mir<'a>(ir: &'a IR<'_>, table: &SymbolTable) -> MIRx86<'a> {
                 ident,
                 init,
                 is_global,
+                ..
             } => {
                 program.push(Item::Static {
                     label: ident,
@@ -583,6 +584,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                     dst: generate_mir_operand(dst),
                 });
             }
+            _ => todo!(),
         }
     }
 

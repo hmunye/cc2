@@ -17,6 +17,7 @@ pub use resolution::symbol_resolution;
 pub use scope::Scope;
 pub use switch::switch_resolution;
 pub use symbol_table::{
-    Linkage, StaticInit, StorageDuration, SymbolState, SymbolTable, convert_bindings_map,
+    Linkage, StaticInit, StorageDuration, SymbolInfo, SymbolState, SymbolTable,
+    convert_bindings_map,
 };
 pub use typeck::type_resolution;

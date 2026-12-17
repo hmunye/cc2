@@ -462,8 +462,10 @@ impl fmt::Display for Expression<'_> {
             Expression::Binary { op, lhs, rhs, .. } => {
                 write!(f, "{lhs} {op} {rhs}")
             }
-            Expression::Assignment { lvalue, rvalue, .. } => {
-                write!(f, "{lvalue} = {rvalue}")
+            Expression::Assignment {
+                ty, lvalue, rvalue, ..
+            } => {
+                write!(f, "{ty} {lvalue} = {rvalue}")
             }
             Expression::Conditional {
                 cond,
