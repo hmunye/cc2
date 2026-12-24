@@ -6,11 +6,12 @@
 use std::borrow::Borrow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::ffi::c_int;
+use std::ffi::{c_int, c_long};
 use std::fmt;
 
 use crate::compiler::frontend::parser::SymbolTable;
 use crate::compiler::frontend::parser::semantics::{StaticInit, StorageDuration};
+use crate::compiler::frontend::types::Type;
 use crate::compiler::frontend::{ast, types};
 use crate::compiler::ir::{self, IR};
 
@@ -40,6 +41,7 @@ pub enum Item<'a> {
     Fn(Function<'a>),
     Static {
         label: &'a str,
+        align: i32,
         init: StaticInit,
         is_global: bool,
     },
@@ -53,6 +55,7 @@ impl fmt::Display for Item<'_> {
                 label,
                 init,
                 is_global,
+                ..
             } => writeln!(
                 f,
                 "Static ({}) {label:?} = {init}",
@@ -87,28 +90,48 @@ impl fmt::Display for Function<'_> {
     }
 }
 
+/// x86-64 assembly operand sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Size {
+    /// 32-bit operand size.
+    Longword,
+    /// 64-bit operand size.
+    Quadword,
+}
+
 /// x86-64 _MIR_ instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instruction<'a> {
     Mov {
+        sz: Size,
+        src: Operand<'a>,
+        dst: Operand<'a>,
+    },
+    MovSx {
         src: Operand<'a>,
         dst: Operand<'a>,
     },
     Unary {
+        sz: Size,
         op: UnaryOperator,
         dst: Operand<'a>,
     },
     Binary {
+        sz: Size,
         op: BinaryOperator,
         rhs: Operand<'a>,
         dst: Operand<'a>,
     },
     Cmp {
+        sz: Size,
         rhs: Operand<'a>,
         lhs: Operand<'a>,
     },
-    Idiv(Operand<'a>),
-    Cdq,
+    Idiv {
+        sz: Size,
+        divisor: Operand<'a>,
+    },
+    Cdq(Size),
     Jmp(&'a str),
     JmpC {
         code: CondCode,
@@ -119,8 +142,6 @@ pub enum Instruction<'a> {
         dst: Operand<'a>,
     },
     Label(&'a str),
-    StackAllocate(isize),
-    StackDeallocate(isize),
     Push(Operand<'a>),
     Call(&'a str),
     Ret,
@@ -129,23 +150,29 @@ pub enum Instruction<'a> {
 impl fmt::Display for Instruction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Instruction::Mov { src, dst } => {
+            Instruction::Mov { src, dst, .. } | Instruction::MovSx { src, dst } => {
                 let src_str = format!("{src}");
                 let len = src_str.len();
 
                 let max_width: usize = 32;
                 let width = max_width.saturating_sub(len);
 
+                let inst = if let Instruction::Mov { .. } = self {
+                    "Mov"
+                } else {
+                    "MovSx"
+                };
+
                 write!(
                     f,
                     "{:<15}{src_str} {:>width$}  {dst}",
-                    "Mov",
+                    inst,
                     "->",
                     width = width
                 )
             }
-            Instruction::Unary { op, dst } => write!(f, "{:<15}{dst}", format!("{op:?}")),
-            Instruction::Binary { op, rhs, dst } => {
+            Instruction::Unary { op, dst, .. } => write!(f, "{:<15}{dst}", format!("{op:?}")),
+            Instruction::Binary { op, rhs, dst, .. } => {
                 let rhs_str = format!("{rhs}");
                 let len = rhs_str.len();
 
@@ -160,7 +187,7 @@ impl fmt::Display for Instruction<'_> {
                     width = width
                 )
             }
-            Instruction::Cmp { rhs, lhs } => {
+            Instruction::Cmp { rhs, lhs, .. } => {
                 let rhs_str = format!("{rhs}");
                 let len = rhs_str.len();
 
@@ -175,16 +202,14 @@ impl fmt::Display for Instruction<'_> {
                     width = width
                 )
             }
-            Instruction::Idiv(div) => write!(f, "{:<15}{div}", "Idiv"),
-            Instruction::Cdq => write!(f, "Cdq"),
+            Instruction::Idiv { divisor, .. } => write!(f, "{:<15}{divisor}", "Idiv"),
+            Instruction::Cdq(..) => write!(f, "Cdq"),
             Instruction::Jmp(target) => write!(f, "{:<15}{target:?}", "Jmp"),
             Instruction::JmpC { code, target } => {
                 write!(f, "{:<15}{target:?}", format!("Jmp{code:?}"))
             }
             Instruction::SetC { code, dst } => write!(f, "{:<15}{dst}", format!("Set{code:?}")),
             Instruction::Label(label) => write!(f, "{:<15}{label:?}", "Label"),
-            Instruction::StackAllocate(i) => write!(f, "{:<15}{i}", "StackAllocate"),
-            Instruction::StackDeallocate(i) => write!(f, "{:<15}{i}", "StackDeallocate"),
             Instruction::Push(op) => write!(f, "{:<15}{op}", "Push"),
             Instruction::Call(ident) => write!(f, "{:<15}{ident:?}", "Call"),
             Instruction::Ret => write!(f, "Ret"),
@@ -195,7 +220,7 @@ impl fmt::Display for Instruction<'_> {
 /// x86-64 _MIR_ operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operand<'a> {
-    Imm32(c_int),
+    Imm(c_long),
     Register(Reg),
     Symbol {
         ident: &'a str,
@@ -215,7 +240,7 @@ impl Operand<'_> {
 impl fmt::Display for Operand<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Operand::Imm32(i) => write!(f, "{i}"),
+            Operand::Imm(i) => write!(f, "{i}"),
             Operand::Register(r) => write!(f, "%{r:?}"),
             Operand::Symbol { ident } => write!(f, "{ident:?}"),
             Operand::Stack(i) => write!(f, "stack({i})"),
@@ -254,6 +279,13 @@ pub enum Reg {
     /// `%r11` (64-bit), `%r11d` (32-bit), `%r11w` (16-bit), `%r11b`
     /// (8-bit low).
     R11,
+    //
+    // =====================================================================
+    // ====================== Callee-saved Registers =======================
+    // =====================================================================
+    //
+    /// `%rsp` (64-bit), `%esp` (32-bit), `%sp` (16-bit), `%spl` (8-bit).
+    SP,
 }
 
 /// x86-64 _MIR_ conditional code.
@@ -315,7 +347,7 @@ pub fn generate_mir<'a>(ir: &'a IR<'_>, table: &SymbolTable) -> MIRx86<'a> {
             ir::Item::Fn(f) => {
                 fn_locals.insert(f.ident);
 
-                let mut func = generate_mir_function(f);
+                let mut func = generate_mir_function(f, table);
 
                 let instructions = &mut func.instructions;
 
@@ -330,19 +362,34 @@ pub fn generate_mir<'a>(ir: &'a IR<'_>, table: &SymbolTable) -> MIRx86<'a> {
 
                 if stack_size + padding > 0 {
                     // NOTE: O(n) time complexity.
-                    instructions.insert(0, Instruction::StackAllocate(stack_size + padding));
+                    instructions.insert(
+                        0,
+                        Instruction::Binary {
+                            sz: Size::Quadword,
+                            op: BinaryOperator::Sub,
+                            rhs: Operand::Imm((stack_size + padding) as c_long),
+                            dst: Operand::Register(Reg::SP),
+                        },
+                    );
                 }
 
                 program.push(Item::Fn(func));
             }
             ir::Item::Static {
+                ty,
                 ident,
                 init,
                 is_global,
-                ..
             } => {
+                let align = match ty {
+                    Type::Int => 4,
+                    Type::Long => 8,
+                    Type::Fn { .. } => unreachable!(),
+                };
+
                 program.push(Item::Static {
                     label: ident,
+                    align,
                     init: *init,
                     is_global: *is_global,
                 });
@@ -354,10 +401,10 @@ pub fn generate_mir<'a>(ir: &'a IR<'_>, table: &SymbolTable) -> MIRx86<'a> {
 }
 
 /// Generates a x86-64 _MIR_ function from an _IR_ function.
-fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
+fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Function<'a> {
     let mut instructions = Vec::with_capacity(f.params.len());
 
-    lower_ir_function_params(&f.params, &mut instructions);
+    lower_ir_function_params(&f.params, &mut instructions, table);
 
     for inst in &f.body {
         match inst {
@@ -368,23 +415,42 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                 // for 64-bit targets and `%eax` for 32-bit targets.
                 instructions.extend([
                     Instruction::Mov {
+                        sz: ir_value_to_size(v, table),
                         src,
                         dst: Operand::Register(Reg::AX),
                     },
                     Instruction::Ret,
                 ]);
             }
+            ir::Instruction::SignExtend { src, dst } => {
+                instructions.push(Instruction::MovSx {
+                    src: generate_mir_operand(src),
+                    dst: generate_mir_operand(dst),
+                });
+            }
+            ir::Instruction::Truncate { src, dst } => {
+                instructions.push(Instruction::Mov {
+                    sz: Size::Longword,
+                    src: generate_mir_operand(src),
+                    dst: generate_mir_operand(dst),
+                });
+            }
             ir::Instruction::Unary { op, src, dst } => {
+                let src_sz = ir_value_to_size(src, table);
+                let dst_sz = ir_value_to_size(dst, table);
+
                 let dst = generate_mir_operand(dst);
 
                 if matches!(op, ast::UnaryOperator::Not) {
                     instructions.extend([
                         Instruction::Cmp {
-                            rhs: Operand::Imm32(0),
+                            sz: src_sz,
+                            rhs: Operand::Imm(0),
                             lhs: generate_mir_operand(src),
                         },
                         Instruction::Mov {
-                            src: Operand::Imm32(0),
+                            sz: dst_sz,
+                            src: Operand::Imm(0),
                             dst,
                         },
                         Instruction::SetC {
@@ -403,14 +469,22 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
 
                     instructions.extend([
                         Instruction::Mov {
+                            sz: src_sz,
                             src: generate_mir_operand(src),
                             dst,
                         },
-                        Instruction::Unary { op, dst },
+                        Instruction::Unary {
+                            sz: src_sz,
+                            op,
+                            dst,
+                        },
                     ]);
                 }
             }
             ir::Instruction::Binary { op, lhs, rhs, dst } => {
+                let lhs_sz = ir_value_to_size(lhs, table);
+                let dst_sz = ir_value_to_size(dst, table);
+
                 let dst = generate_mir_operand(dst);
 
                 match op {
@@ -425,12 +499,20 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
 
                         instructions.extend([
                             Instruction::Mov {
+                                sz: lhs_sz,
                                 src: generate_mir_operand(lhs),
                                 dst: Operand::Register(Reg::AX),
                             },
-                            Instruction::Cdq,
-                            Instruction::Idiv(generate_mir_operand(rhs)),
-                            Instruction::Mov { src, dst },
+                            Instruction::Cdq(lhs_sz),
+                            Instruction::Idiv {
+                                sz: lhs_sz,
+                                divisor: generate_mir_operand(rhs),
+                            },
+                            Instruction::Mov {
+                                sz: lhs_sz,
+                                src,
+                                dst,
+                            },
                         ]);
                     }
                     ast::BinaryOperator::OrdGreater
@@ -453,11 +535,13 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
 
                         instructions.extend([
                             Instruction::Cmp {
+                                sz: lhs_sz,
                                 rhs: generate_mir_operand(rhs),
                                 lhs: generate_mir_operand(lhs),
                             },
                             Instruction::Mov {
-                                src: Operand::Imm32(0),
+                                sz: dst_sz,
+                                src: Operand::Imm(0),
                                 dst,
                             },
                             Instruction::SetC { code: cc, dst },
@@ -472,10 +556,12 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
 
                         instructions.extend([
                             Instruction::Mov {
+                                sz: lhs_sz,
                                 src: generate_mir_operand(lhs),
                                 dst,
                             },
                             Instruction::Binary {
+                                sz: lhs_sz,
                                 op,
                                 rhs: generate_mir_operand(rhs),
                                 dst,
@@ -486,6 +572,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
             }
             ir::Instruction::Copy { src, dst } => {
                 instructions.push(Instruction::Mov {
+                    sz: ir_value_to_size(src, table),
                     src: generate_mir_operand(src),
                     dst: generate_mir_operand(dst),
                 });
@@ -503,7 +590,8 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
 
                 instructions.extend([
                     Instruction::Cmp {
-                        rhs: Operand::Imm32(0),
+                        sz: ir_value_to_size(cond, table),
+                        rhs: Operand::Imm(0),
                         lhs: generate_mir_operand(cond),
                     },
                     Instruction::JmpC {
@@ -524,16 +612,22 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                 let regs = [Reg::DI, Reg::SI, Reg::DX, Reg::CX, Reg::R8, Reg::R9];
 
                 let stack_args = args.len().saturating_sub(6);
-                let needs_padding = (stack_args % 2) == 1;
 
+                let needs_padding = (stack_args % 2) == 1;
                 if needs_padding {
                     // Add padding to maintain the 16-byte stack alignment
                     // required by the System V ABI.
-                    instructions.push(Instruction::StackAllocate(8));
+                    instructions.push(Instruction::Binary {
+                        sz: Size::Quadword,
+                        op: BinaryOperator::Sub,
+                        rhs: Operand::Imm(8),
+                        dst: Operand::Register(Reg::SP),
+                    });
                 }
 
                 instructions.extend(args.iter().take(6).enumerate().map(|(i, arg)| {
                     Instruction::Mov {
+                        sz: ir_value_to_size(arg, table),
                         src: generate_mir_operand(arg),
                         dst: Operand::Register(regs[i]),
                     }
@@ -545,10 +639,14 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                     // Additional parameters are passed from the stack in
                     // right-to-left order.
                     for arg in remaining_args.iter().rev() {
+                        let sz = ir_value_to_size(arg, table);
                         let mir_arg = generate_mir_operand(arg);
 
                         match &mir_arg {
-                            Operand::Register(_) | Operand::Imm32(_) => {
+                            Operand::Register(_) | Operand::Imm(_) => {
+                                instructions.push(Instruction::Push(mir_arg));
+                            }
+                            _ if matches!(sz, Size::Quadword) => {
                                 instructions.push(Instruction::Push(mir_arg));
                             }
                             // The `pushq` instruction operates on 8-byte
@@ -558,6 +656,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                             _ => {
                                 instructions.extend([
                                     Instruction::Mov {
+                                        sz: Size::Longword,
                                         src: mir_arg,
                                         dst: Operand::Register(Reg::AX),
                                     },
@@ -576,15 +675,20 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
                 // instructions before the function epilogue.
                 let bytes_dealloc = 8 * stack_args + (if needs_padding { 8 } else { 0 });
                 if bytes_dealloc != 0 {
-                    instructions.push(Instruction::StackDeallocate(bytes_dealloc.cast_signed()));
+                    instructions.push(Instruction::Binary {
+                        sz: Size::Quadword,
+                        op: BinaryOperator::Add,
+                        rhs: Operand::Imm(bytes_dealloc.cast_signed() as c_long),
+                        dst: Operand::Register(Reg::SP),
+                    });
                 }
 
                 instructions.push(Instruction::Mov {
+                    sz: ir_value_to_size(dst, table),
                     src: Operand::Register(Reg::AX),
                     dst: generate_mir_operand(dst),
                 });
             }
-            _ => todo!(),
         }
     }
 
@@ -595,9 +699,26 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>) -> Function<'a> {
     }
 }
 
+/// Generates a x86-64 _MIR_ operand from an _IR_ value.
+fn generate_mir_operand<'a>(val: &'a ir::Value<'_>) -> Operand<'a> {
+    match val {
+        ir::Value::Constant(v) => match v {
+            types::ConstantValue::Int(i) => Operand::Imm(c_long::from(*i)),
+            types::ConstantValue::Long(i) => Operand::Imm(*i),
+        },
+        ir::Value::Var { ident } => Operand::Symbol {
+            ident: ident.borrow(),
+        },
+    }
+}
+
 /// Lowers _IR_ function parameters into x86-64 _MIR_ instructions, appending to
 /// `out`.
-fn lower_ir_function_params<'a>(params: &'a [&str], out: &mut Vec<Instruction<'a>>) {
+fn lower_ir_function_params<'a>(
+    params: &'a [&str],
+    out: &mut Vec<Instruction<'a>>,
+    table: &SymbolTable,
+) {
     if params.is_empty() {
         return;
     }
@@ -613,6 +734,7 @@ fn lower_ir_function_params<'a>(params: &'a [&str], out: &mut Vec<Instruction<'a
     let regs = [Reg::DI, Reg::SI, Reg::DX, Reg::CX, Reg::R8, Reg::R9];
     for (i, param) in params.iter().take(6).enumerate() {
         out.push(Instruction::Mov {
+            sz: symbol_to_size(param, table),
             src: Operand::Register(regs[i]),
             dst: Operand::Symbol { ident: param },
         });
@@ -630,6 +752,7 @@ fn lower_ir_function_params<'a>(params: &'a [&str], out: &mut Vec<Instruction<'a
 
         for param in remaining_params {
             out.push(Instruction::Mov {
+                sz: symbol_to_size(param, table),
                 src: Operand::Stack(offset),
                 dst: Operand::Symbol { ident: param },
             });
@@ -640,16 +763,27 @@ fn lower_ir_function_params<'a>(params: &'a [&str], out: &mut Vec<Instruction<'a
     }
 }
 
-/// Generates a x86-64 _MIR_ operand from an _IR_ value.
-fn generate_mir_operand<'a>(val: &'a ir::Value<'_>) -> Operand<'a> {
+/// Converts the given symbol to its corresponding assembly operand size.
+fn symbol_to_size(ident: &str, table: &SymbolTable) -> Size {
+    match table
+        .get(ident)
+        .expect("semantic analysis guarantees that the identifier is in the symbol table")
+        .ty
+    {
+        Type::Int => Size::Longword,
+        Type::Long => Size::Quadword,
+        Type::Fn { .. } => panic!("function type should not be used as operand"),
+    }
+}
+
+/// Converts the given _IR_ value to its corresponding assembly operand size.
+fn ir_value_to_size(val: &ir::Value<'_>, table: &SymbolTable) -> Size {
     match val {
         ir::Value::Constant(v) => match v {
-            types::ConstantValue::Int(i) => Operand::Imm32(*i),
-            types::ConstantValue::Long(_) => todo!(),
+            types::ConstantValue::Int(_) => Size::Longword,
+            types::ConstantValue::Long(_) => Size::Quadword,
         },
-        ir::Value::Var { ident } => Operand::Symbol {
-            ident: ident.borrow(),
-        },
+        ir::Value::Var { ident } => symbol_to_size(ident, table),
     }
 }
 
@@ -661,16 +795,27 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
     let mut stack_size = 0;
 
     let mut resolve_symbol = |ident| {
-        if let Some(sym_info) = table.get(ident)
-            && sym_info.duration == Some(StorageDuration::Static)
-        {
+        let info = table
+            .get(ident)
+            .expect("semantic analysis guarantees that the identifier is in the symbol table");
+
+        if info.duration == Some(StorageDuration::Static) {
             Operand::Data(ident)
         } else {
             let offset = match offsets.entry(ident) {
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
-                    // NOTE: Currently assigning 4-byte stack slots.
-                    stack_size += 4;
+                    let (size, align) = match &info.ty {
+                        Type::Int => (4, 4),
+                        Type::Long => (8, 8),
+                        Type::Fn { .. } => unreachable!(),
+                    };
+
+                    // NOTE: Ensures the stack allocation satisfies the type's
+                    // alignment requirement.
+                    stack_size = (stack_size + align - 1) / align * align;
+                    stack_size += size;
+
                     entry.insert(-stack_size);
                     -stack_size
                 }
@@ -682,7 +827,7 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
 
     for inst in instructions {
         match inst {
-            Instruction::Mov { src, dst } => {
+            Instruction::Mov { src, dst, .. } | Instruction::MovSx { src, dst } => {
                 if let Operand::Symbol { ident } = src {
                     *src = resolve_symbol(ident);
                 }
@@ -705,7 +850,7 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
                     *dst = resolve_symbol(ident);
                 }
             }
-            Instruction::Cmp { rhs, lhs } => {
+            Instruction::Cmp { rhs, lhs, .. } => {
                 if let Operand::Symbol { ident, .. } = rhs {
                     *rhs = resolve_symbol(ident);
                 }
@@ -714,9 +859,9 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
                     *lhs = resolve_symbol(ident);
                 }
             }
-            Instruction::Idiv(div) => {
-                if let Operand::Symbol { ident } = div {
-                    *div = resolve_symbol(ident);
+            Instruction::Idiv { divisor, .. } => {
+                if let Operand::Symbol { ident } = divisor {
+                    *divisor = resolve_symbol(ident);
                 }
             }
             Instruction::Push(op) => {
@@ -734,13 +879,41 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
 /// Rewrites x86-64 _MIR_ instructions with invalid operands into valid x86-64
 /// instruction forms.
 fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
+    // Returns `true` if an immediate operand fits in a signed 32-bit integer.
+    fn fits_sign_extended_imm32(op: &Operand<'_>) -> bool {
+        // NOTE: Certain x86-64 instructions (e.g., `addq`, `imulq`, `subq`,
+        // `cmpq`, and `pushq`) sign-extend 32-bit immediates to 64-bits. Using
+        // an immediate that does not fit in a signed 32-bit integer would
+        // change its value.
+        matches!(
+            op,
+            Operand::Imm(i) if c_int::try_from(*i).is_ok()
+        )
+    }
+
     let mut i = 0;
 
     while i < instructions.len() {
         let inst = &mut instructions[i];
 
         match inst {
-            Instruction::Mov { src, dst } if src.is_memory_operand() && dst.is_memory_operand() => {
+            Instruction::Mov { sz, src, .. }
+                if *sz == Size::Longword
+                    && matches!(src, Operand::Imm(_))
+                    && !fits_sign_extended_imm32(src) =>
+            {
+                if let Operand::Imm(i) = src {
+                    *src = Operand::Imm(c_long::from(*i as c_int));
+                }
+            }
+            Instruction::Mov { sz, src, dst }
+                if dst.is_memory_operand()
+                    && (src.is_memory_operand()
+                        || (*sz == Size::Quadword
+                            && matches!(src, Operand::Imm(_))
+                            && !fits_sign_extended_imm32(src))) =>
+            {
+                let sz = *sz;
                 let src = *src;
                 let dst = *dst;
 
@@ -748,37 +921,137 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                     i..=i,
                     [
                         Instruction::Mov {
+                            sz,
                             src,
                             dst: Operand::Register(Reg::R10),
                         },
                         Instruction::Mov {
+                            sz,
                             src: Operand::Register(Reg::R10),
                             dst,
                         },
                     ],
                 );
-
-                // Ensures the two new instructions are skipped.
-                i += 1;
             }
-            Instruction::Idiv(div) if matches!(div, Operand::Imm32(_)) => {
-                let div = *div;
+            Instruction::MovSx { src, dst }
+                if matches!(src, Operand::Imm(_)) || dst.is_memory_operand() =>
+            {
+                let src = *src;
+                let dst = *dst;
+
+                match (matches!(src, Operand::Imm(_)), dst.is_memory_operand()) {
+                    (true, true) => {
+                        instructions.splice(
+                            i..=i,
+                            [
+                                Instruction::Mov {
+                                    sz: Size::Longword,
+                                    src,
+                                    dst: Operand::Register(Reg::R10),
+                                },
+                                Instruction::MovSx {
+                                    src: Operand::Register(Reg::R10),
+                                    dst: Operand::Register(Reg::R11),
+                                },
+                                Instruction::Mov {
+                                    sz: Size::Quadword,
+                                    src: Operand::Register(Reg::R11),
+                                    dst,
+                                },
+                            ],
+                        );
+                    }
+                    (true, false) => {
+                        instructions.splice(
+                            i..=i,
+                            [
+                                Instruction::Mov {
+                                    sz: Size::Longword,
+                                    src,
+                                    dst: Operand::Register(Reg::R10),
+                                },
+                                Instruction::MovSx {
+                                    src: Operand::Register(Reg::R10),
+                                    dst,
+                                },
+                            ],
+                        );
+                    }
+                    (false, true) => {
+                        instructions.splice(
+                            i..=i,
+                            [
+                                Instruction::MovSx {
+                                    src,
+                                    dst: Operand::Register(Reg::R10),
+                                },
+                                Instruction::Mov {
+                                    sz: Size::Quadword,
+                                    src: Operand::Register(Reg::R10),
+                                    dst,
+                                },
+                            ],
+                        );
+                    }
+                    (false, false) => unreachable!(),
+                }
+            }
+            Instruction::Idiv { sz, divisor } if matches!(divisor, Operand::Imm(_)) => {
+                let sz = *sz;
+                let divisor = *divisor;
 
                 instructions.splice(
                     i..=i,
                     [
                         Instruction::Mov {
-                            src: div,
+                            sz,
+                            src: divisor,
                             dst: Operand::Register(Reg::R10),
                         },
-                        Instruction::Idiv(Operand::Register(Reg::R10)),
+                        Instruction::Idiv {
+                            sz,
+                            divisor: Operand::Register(Reg::R10),
+                        },
                     ],
                 );
-
-                // Ensures the two new instructions are skipped.
-                i += 1;
             }
-            Instruction::Binary { op, rhs, dst }
+            Instruction::Binary { sz, op, rhs, dst }
+                if *sz == Size::Quadword
+                    && matches!(
+                        op,
+                        BinaryOperator::Add
+                            | BinaryOperator::Sub
+                            | BinaryOperator::Imul
+                            | BinaryOperator::And
+                            | BinaryOperator::Or
+                            | BinaryOperator::Xor
+                    )
+                    && matches!(rhs, Operand::Imm(_))
+                    && !fits_sign_extended_imm32(rhs) =>
+            {
+                let sz = *sz;
+                let rhs = *rhs;
+                let dst = *dst;
+                let op = *op;
+
+                instructions.splice(
+                    i..=i,
+                    [
+                        Instruction::Mov {
+                            sz: Size::Quadword,
+                            src: rhs,
+                            dst: Operand::Register(Reg::R10),
+                        },
+                        Instruction::Binary {
+                            sz,
+                            op,
+                            rhs: Operand::Register(Reg::R10),
+                            dst,
+                        },
+                    ],
+                );
+            }
+            Instruction::Binary { sz, op, rhs, dst }
                 if matches!(
                     op,
                     BinaryOperator::Add
@@ -789,6 +1062,7 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                 ) && rhs.is_memory_operand()
                     && dst.is_memory_operand() =>
             {
+                let sz = *sz;
                 let rhs = *rhs;
                 let dst = *dst;
                 let op = *op;
@@ -797,25 +1071,26 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                     i..=i,
                     [
                         Instruction::Mov {
+                            sz,
                             src: rhs,
                             dst: Operand::Register(Reg::R10),
                         },
                         Instruction::Binary {
+                            sz,
                             op,
                             rhs: Operand::Register(Reg::R10),
                             dst,
                         },
                     ],
                 );
-
-                // Ensures the two new instructions are skipped.
-                i += 1;
             }
             Instruction::Binary {
+                sz,
                 op: BinaryOperator::Imul,
                 rhs,
                 dst,
             } if dst.is_memory_operand() => {
+                let sz = *sz;
                 let rhs = *rhs;
                 let dst = *dst;
 
@@ -823,30 +1098,31 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                     i..=i,
                     [
                         Instruction::Mov {
+                            sz,
                             src: dst,
                             dst: Operand::Register(Reg::R11),
                         },
                         Instruction::Binary {
+                            sz,
                             op: BinaryOperator::Imul,
                             rhs,
                             dst: Operand::Register(Reg::R11),
                         },
                         Instruction::Mov {
+                            sz,
                             src: Operand::Register(Reg::R11),
                             dst,
                         },
                     ],
                 );
-
-                // Ensures the three new instructions are skipped.
-                i += 2;
             }
-            Instruction::Binary { op, rhs, dst }
+            Instruction::Binary { sz, op, rhs, dst }
                 if matches!(
                     op,
                     BinaryOperator::Shl | BinaryOperator::Shr | BinaryOperator::Sar
-                ) && !matches!(rhs, Operand::Imm32(_) | Operand::Register(Reg::CX)) =>
+                ) && !matches!(rhs, Operand::Imm(_) | Operand::Register(Reg::CX)) =>
             {
+                let sz = *sz;
                 let rhs = *rhs;
                 let dst = *dst;
                 let op = *op;
@@ -855,36 +1131,63 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                     i..=i,
                     [
                         Instruction::Mov {
+                            sz,
                             src: rhs,
                             dst: Operand::Register(Reg::CX),
                         },
                         Instruction::Binary {
+                            sz,
                             op,
                             rhs: Operand::Register(Reg::CX),
                             dst,
                         },
                     ],
                 );
-
-                // Ensures the two new instructions are skipped.
-                i += 1;
             }
-            Instruction::Cmp { rhs, lhs }
-                if (rhs.is_memory_operand() && lhs.is_memory_operand())
-                    || matches!(lhs, Operand::Imm32(_)) =>
+            Instruction::Cmp { sz, rhs, lhs }
+                if *sz == Size::Quadword
+                    && matches!(rhs, Operand::Imm(_))
+                    && !fits_sign_extended_imm32(rhs) =>
             {
+                let sz = *sz;
                 let rhs = *rhs;
                 let lhs = *lhs;
 
-                if let Operand::Imm32(_) = lhs {
+                instructions.splice(
+                    i..=i,
+                    [
+                        Instruction::Mov {
+                            sz,
+                            src: rhs,
+                            dst: Operand::Register(Reg::R10),
+                        },
+                        Instruction::Cmp {
+                            sz,
+                            rhs: Operand::Register(Reg::R10),
+                            lhs,
+                        },
+                    ],
+                );
+            }
+            Instruction::Cmp { sz, rhs, lhs }
+                if (rhs.is_memory_operand() && lhs.is_memory_operand())
+                    || matches!(lhs, Operand::Imm(_)) =>
+            {
+                let sz = *sz;
+                let rhs = *rhs;
+                let lhs = *lhs;
+
+                if let Operand::Imm(_) = lhs {
                     instructions.splice(
                         i..=i,
                         [
                             Instruction::Mov {
+                                sz,
                                 src: lhs,
                                 dst: Operand::Register(Reg::R11),
                             },
                             Instruction::Cmp {
+                                sz,
                                 rhs,
                                 lhs: Operand::Register(Reg::R11),
                             },
@@ -895,19 +1198,35 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                         i..=i,
                         [
                             Instruction::Mov {
+                                sz,
                                 src: rhs,
                                 dst: Operand::Register(Reg::R10),
                             },
                             Instruction::Cmp {
+                                sz,
                                 rhs: Operand::Register(Reg::R10),
                                 lhs,
                             },
                         ],
                     );
                 }
+            }
+            Instruction::Push(src)
+                if matches!(src, Operand::Imm(_)) && !fits_sign_extended_imm32(src) =>
+            {
+                let src = *src;
 
-                // Ensures the two new instructions are skipped.
-                i += 1;
+                instructions.splice(
+                    i..=i,
+                    [
+                        Instruction::Mov {
+                            sz: Size::Quadword,
+                            src,
+                            dst: Operand::Register(Reg::R10),
+                        },
+                        Instruction::Push(Operand::Register(Reg::R10)),
+                    ],
+                );
             }
             _ => {}
         }

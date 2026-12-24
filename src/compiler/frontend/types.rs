@@ -12,7 +12,7 @@ pub enum Type {
 }
 
 impl Type {
-    /// Returns the common `Type` between the two provided.
+    /// Returns the common `Type` between `self` and `ty`.
     pub fn common_type(&self, ty: &Type) -> Type {
         match (self, &ty) {
             (Type::Int, Type::Int) => Type::Int,

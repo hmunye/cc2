@@ -8,5 +8,6 @@ pub mod asm;
 pub mod mir;
 
 pub use mir::{
-    BinaryOperator, Function, Instruction, Item, MIRx86, Operand, Reg, UnaryOperator, generate_mir,
+    BinaryOperator, Function, Instruction, Item, MIRx86, Operand, Reg, Size, UnaryOperator,
+    generate_mir,
 };

@@ -4,11 +4,12 @@
 //! `case`/`default` labels.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::{c_int, c_long};
 
 use crate::compiler::frontend::ast::{
     AST, Block, BlockItem, Declaration, Expression, LabeledStatement, Statement, SwitchCase,
 };
-use crate::compiler::frontend::types::ConstantValue;
+use crate::compiler::frontend::types::{ConstantValue, Type};
 use crate::{Context, Result, fmt_token_err};
 
 /// Type of label within a `switch` statement.
@@ -24,7 +25,7 @@ type ScopedSwitches<'a> =
 /// Helper for performing switch analysis in an _AST_.
 #[derive(Debug, Default)]
 struct SwitchResolver<'a> {
-    labels: Vec<String>,
+    labels: Vec<(String, Type)>,
     scope_cases: ScopedSwitches<'a>,
     case_count: usize,
     default_count: usize,
@@ -52,7 +53,31 @@ impl<'a> SwitchResolver<'a> {
 
     /// Registers a `case` expression, returning its label if its expression has
     /// not been used within the current `switch` context.
-    fn register_case(&mut self, label: &str, expr: &Expression<'a>) -> Option<String> {
+    fn register_case(
+        &mut self,
+        label: &str,
+        ty: &Type,
+        expr: &mut Expression<'a>,
+    ) -> Option<String> {
+        let val = match expr {
+            Expression::Constant(v) => {
+                *v = match ty {
+                    Type::Int => ConstantValue::Int(match v {
+                        ConstantValue::Int(i) => *i,
+                        ConstantValue::Long(i) => *i as c_int,
+                    }),
+                    Type::Long => ConstantValue::Long(match v {
+                        ConstantValue::Int(i) => c_long::from(*i),
+                        ConstantValue::Long(i) => *i,
+                    }),
+                    Type::Fn { .. } => unreachable!("switch expression must have an integer type"),
+                };
+
+                *v
+            }
+            _ => panic!("case expressions must be constant expressions"),
+        };
+
         let case_label = self.new_label(LabelType::Case);
 
         let entry = self
@@ -64,11 +89,6 @@ impl<'a> SwitchResolver<'a> {
             label: case_label.clone(),
             expr: expr.clone(),
         });
-
-        let val = match expr {
-            Expression::Constant(v) => *v,
-            _ => panic!("case expressions must be constant expressions"),
-        };
 
         entry.0.insert(val).then_some(case_label)
     }
@@ -89,15 +109,16 @@ impl<'a> SwitchResolver<'a> {
         })
     }
 
-    /// Enters a new `switch` context with the given `label`.
-    fn enter_switch(&mut self, label: &str) {
-        self.labels.push(label.to_string());
+    /// Enters a new `switch` context with the given `label` and type of the
+    /// controlling expression.
+    fn enter_switch(&mut self, label: &str, ty: Type) {
+        self.labels.push((label.to_string(), ty));
     }
 
     /// Exits the most recent `switch` context, appending the collected switch
     /// cases to `cases`.
     fn exit_switch(&mut self, cases: &mut Vec<SwitchCase<'a>>) {
-        let label = self.labels.pop().expect("switch context should be active");
+        let (label, _) = self.labels.pop().expect("switch context should be active");
 
         let entry = self
             .scope_cases
@@ -109,7 +130,7 @@ impl<'a> SwitchResolver<'a> {
 
     /// Returns the label of the current `switch` context, or `None` if no
     /// context is available.
-    fn current_switch(&self) -> Option<String> {
+    fn current_switch(&self) -> Option<(String, Type)> {
         self.labels.last().cloned()
     }
 
@@ -117,7 +138,7 @@ impl<'a> SwitchResolver<'a> {
     /// the current `switch` context.
     fn current_default(&mut self) -> Option<String> {
         let label = self.current_switch()?;
-        let entry = self.scope_cases.get_mut(&label)?;
+        let entry = self.scope_cases.get_mut(&label.0)?;
 
         entry.1.take()
     }
@@ -188,8 +209,10 @@ fn resolve_statement<'a>(
                 stmt,
                 token,
             } => {
-                if let Some(ctx_label) = resolver.current_switch() {
-                    if let Some(case_label) = resolver.register_case(ctx_label.as_str(), expr) {
+                if let Some((ctx_label, ctx_type)) = resolver.current_switch() {
+                    if let Some(case_label) =
+                        resolver.register_case(ctx_label.as_str(), &ctx_type, expr)
+                    {
                         *label = case_label;
                     } else {
                         let tok_str = format!("{token:?}");
@@ -224,7 +247,7 @@ fn resolve_statement<'a>(
             }
             LabeledStatement::Default { label, stmt, token } => {
                 if let Some(ctx_label) = resolver.current_switch() {
-                    if let Some(default_label) = resolver.register_default(ctx_label.as_str()) {
+                    if let Some(default_label) = resolver.register_default(ctx_label.0.as_str()) {
                         *label = default_label;
                     } else {
                         let tok_str = format!("{token:?}");
@@ -264,13 +287,13 @@ fn resolve_statement<'a>(
             resolve_statement(stmt, ctx, resolver)?;
         }
         Statement::Switch {
+            cond,
             stmt,
             cases,
             default_label,
             switch_label,
-            ..
         } => {
-            resolver.enter_switch(switch_label);
+            resolver.enter_switch(switch_label, cond.ty());
 
             resolve_statement(stmt, ctx, resolver)?;
 

@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::io::{self, BufWriter, Write};
 
 use crate::Context;
+use crate::compiler::frontend::parser::semantics::StaticInit;
 use crate::compiler::targets::x86_64::{self, BinaryOperator, MIRx86, UnaryOperator};
 
 /// Emits _gas-x86-64-linux_ textual assembly from a x86-64 machine intermediate
@@ -65,6 +66,7 @@ pub fn emit_assembly(
             }
             x86_64::Item::Static {
                 label,
+                align,
                 init,
                 is_global,
             } => {
@@ -74,14 +76,12 @@ pub fn emit_assembly(
                     Cow::Borrowed("")
                 };
 
-                if init.as_i64() == 0 {
-                    let section_emit = if curr_section == ".bss" {
-                        ""
-                    } else {
-                        curr_section = ".bss";
-                        "\t.bss\n"
-                    };
+                let (size, directive) = match init {
+                    StaticInit::Int(_) => (4, ".long"),
+                    StaticInit::Long(_) => (8, ".quad"),
+                };
 
+                if init.as_i64() == 0 {
                     if emit_global.is_empty() {
                         // Zero-initialized internal variables are emitted as
                         // common symbols.
@@ -91,11 +91,16 @@ pub fn emit_assembly(
                         // specified alignment.
                         writeln!(
                             &mut writer,
-                            "\t.local\t{label}\n\t.comm\t{label},{size},{align}",
-                            size = 4,
-                            align = 4
+                            "\t.local\t{label}\n\t.comm\t{label},{size},{align}"
                         )?;
                     } else {
+                        let section_emit = if curr_section == ".bss" {
+                            ""
+                        } else {
+                            curr_section = ".bss";
+                            "\t.bss\n"
+                        };
+
                         // On macOS, `.align` specifies alignment as a power of
                         // two, whereas `.balign` specifies it in bytes. On
                         // Linux, both directives are interchangeable.
@@ -105,8 +110,6 @@ pub fn emit_assembly(
                         writeln!(
                             &mut writer,
                             "{emit_global}{section_emit}\t.align\t{align}\n\t.type\t{label}, @object\n\t.size\t{label}, {size}\n{label}:\n\t.zero\t{size}",
-                            align = 4,
-                            size = 4
                         )?;
                     }
                 } else {
@@ -119,9 +122,7 @@ pub fn emit_assembly(
 
                     writeln!(
                         &mut writer,
-                        "{emit_global}{section_emit}\t.align\t{align}\n\t.type\t{label}, @object\n\t.size\t{label}, {size}\n{label}:\n\t.long\t{init}",
-                        align = 4,
-                        size = 4
+                        "{emit_global}{section_emit}\t.align\t{align}\n\t.type\t{label}, @object\n\t.size\t{label}, {size}\n{label}:\n\t{directive}\t{init}",
                     )?;
                 }
             }
@@ -171,56 +172,94 @@ fn emit_asm_instruction(
     instruction: &x86_64::Instruction<'_>,
     fn_locals: &HashSet<&str>,
 ) -> String {
+    /// Returns the operand size in bytes and the corresponding assembly suffix.
+    const fn size_and_suffix(sz: x86_64::Size) -> (u8, &'static str) {
+        match sz {
+            x86_64::Size::Longword => (4, "l"),
+            x86_64::Size::Quadword => (8, "q"),
+        }
+    }
+
     match instruction {
-        x86_64::Instruction::Mov { src, dst } => {
+        x86_64::Instruction::Mov { sz, src, dst } => {
+            let (size, suffix) = size_and_suffix(*sz);
+
             format!(
-                "movl\t{}, {}",
-                emit_asm_operand(src, 4, false),
-                emit_asm_operand(dst, 4, false)
+                "mov{suffix}\t{}, {}",
+                emit_asm_operand(src, size, false),
+                emit_asm_operand(dst, size, false)
             )
         }
-        x86_64::Instruction::Unary { op, dst } => match op {
-            UnaryOperator::Not => format!("notl\t{}", emit_asm_operand(dst, 4, false)),
-            UnaryOperator::Neg => format!("negl\t{}", emit_asm_operand(dst, 4, false)),
-        },
-        x86_64::Instruction::Binary { op, rhs, dst } => {
-            let (inst, size, use_high_byte) = match op {
-                BinaryOperator::Add => ("addl", 4, false),
-                BinaryOperator::Sub => ("subl", 4, false),
-                BinaryOperator::Imul => ("imull", 4, false),
-                BinaryOperator::And => ("andl", 4, false),
-                BinaryOperator::Or => ("orl", 4, false),
-                BinaryOperator::Xor => ("xorl", 4, false),
+        x86_64::Instruction::MovSx { src, dst } => format!(
+            "movslq\t{}, {}",
+            emit_asm_operand(src, 4, false),
+            emit_asm_operand(dst, 8, false)
+        ),
+        x86_64::Instruction::Unary { sz, op, dst } => {
+            let (size, suffix) = size_and_suffix(*sz);
 
-                // Shift instructions use an 8-bit source operand (either an
-                // immediate value or register `%cl`), while the `l` suffix
-                // specifies a 32-bit destination.
-                BinaryOperator::Shl => ("shll", 1, false),
-                BinaryOperator::Shr => ("shrl", 1, false),
-                BinaryOperator::Sar => ("sarl", 1, false),
+            match op {
+                UnaryOperator::Neg => {
+                    format!("neg{suffix}\t{}", emit_asm_operand(dst, size, false))
+                }
+                UnaryOperator::Not => {
+                    format!("not{suffix}\t{}", emit_asm_operand(dst, size, false))
+                }
+            }
+        }
+        x86_64::Instruction::Binary { sz, op, rhs, dst } => {
+            let (size, suffix) = size_and_suffix(*sz);
+
+            let mnemonic = match op {
+                BinaryOperator::Add => "add",
+                BinaryOperator::Sub => "sub",
+                BinaryOperator::Imul => "imul",
+                BinaryOperator::And => "and",
+                BinaryOperator::Or => "or",
+                BinaryOperator::Xor => "xor",
+                BinaryOperator::Shl => "shl",
+                BinaryOperator::Shr => "shr",
+                BinaryOperator::Sar => "sar",
+            };
+
+            let rhs_size = if matches!(
+                op,
+                BinaryOperator::Shl | BinaryOperator::Shr | BinaryOperator::Sar
+            ) {
+                1
+            } else {
+                size
             };
 
             format!(
-                "{}\t{}, {}",
-                inst,
-                emit_asm_operand(rhs, size, use_high_byte),
-                emit_asm_operand(dst, 4, use_high_byte)
+                "{mnemonic}{suffix}\t{}, {}",
+                emit_asm_operand(rhs, rhs_size, false),
+                emit_asm_operand(dst, size, false)
             )
         }
-        x86_64::Instruction::Cmp { rhs, lhs } => format!(
-            "cmpl\t{}, {}",
-            emit_asm_operand(rhs, 4, false),
-            emit_asm_operand(lhs, 4, false)
-        ),
-        x86_64::Instruction::Idiv(div) => format!("idivl\t{}", emit_asm_operand(div, 4, false)),
-        x86_64::Instruction::Cdq => "cdq".into(),
+        x86_64::Instruction::Cmp { sz, rhs, lhs } => {
+            let (size, suffix) = size_and_suffix(*sz);
+
+            format!(
+                "cmp{suffix}\t{}, {}",
+                emit_asm_operand(rhs, size, false),
+                emit_asm_operand(lhs, size, false)
+            )
+        }
+        x86_64::Instruction::Idiv { sz, divisor } => {
+            let (size, suffix) = size_and_suffix(*sz);
+
+            format!("idiv{suffix}\t{}", emit_asm_operand(divisor, size, false))
+        }
+        x86_64::Instruction::Cdq(sz) => match sz {
+            x86_64::Size::Longword => "cdq".into(),
+            x86_64::Size::Quadword => "cqo".into(),
+        },
         x86_64::Instruction::Jmp(label) => format!("jmp\t.L{label}"),
         x86_64::Instruction::JmpC { code, target } => format!("j{code}\t.L{target}"),
         x86_64::Instruction::SetC { code, dst } => {
             format!("set{code}\t{}", emit_asm_operand(dst, 1, false))
         }
-        x86_64::Instruction::StackAllocate(v) => format!("subq\t${v}, %rsp"),
-        x86_64::Instruction::StackDeallocate(v) => format!("addq\t${v}, %rsp"),
         x86_64::Instruction::Push(src) => format!("pushq\t{}", emit_asm_operand(src, 8, false)),
         // On macOS, function symbols are prefixed with an underscore
         // (e.g., `call _puts`).
@@ -265,7 +304,7 @@ fn emit_asm_instruction(
 /// high-byte register variant when applicable.
 fn emit_asm_operand(op: &x86_64::Operand<'_>, size: u8, use_high_byte: bool) -> String {
     match op {
-        x86_64::Operand::Imm32(i) => format!("${i}"),
+        x86_64::Operand::Imm(i) => format!("${i}"),
         x86_64::Operand::Register(r) => match r {
             x86_64::Reg::AX => match size {
                 1 => {
@@ -355,6 +394,17 @@ fn emit_asm_operand(op: &x86_64::Operand<'_>, size: u8, use_high_byte: bool) -> 
                 4 => "%r11d",
                 8 => "%r11",
                 _ => panic!("invalid register size for R11: '{size}'"),
+            }
+            .to_string(),
+            x86_64::Reg::SP => match size {
+                // NOTE: Requires a REX prefix in 64-bit mode, which is emitted
+                // by the assembler.
+                1 => "%spl",
+
+                2 => "%sp",
+                4 => "%esp",
+                8 => "%rsp",
+                _ => panic!("invalid register size for SP: '{size}'"),
             }
             .to_string(),
         },

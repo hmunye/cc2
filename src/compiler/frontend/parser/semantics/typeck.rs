@@ -88,7 +88,7 @@ fn resolve_variable(
         }
 
         if let Some(init) = init {
-            resolve_expression(init, ctx, table)?;
+            *init = resolve_expression(init, ctx, table)?.cast_to(entry.ty.clone());
         }
     }
 
@@ -317,7 +317,11 @@ fn resolve_expression<'a>(
 
             if matches!(op, BinaryOperator::LogAnd | BinaryOperator::LogOr) {
                 *ty = Type::Int;
+                return Ok(expr.clone());
+            }
 
+            if matches!(op, BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight) {
+                *ty = lhs.ty();
                 return Ok(expr.clone());
             }
 
@@ -326,17 +330,20 @@ fn resolve_expression<'a>(
             **lhs = lhs.clone().cast_to(common_ty.clone());
             **rhs = rhs.clone().cast_to(common_ty.clone());
 
-            if matches!(
-                op,
+            match op {
                 BinaryOperator::Add
-                    | BinaryOperator::Subtract
-                    | BinaryOperator::Multiply
-                    | BinaryOperator::Divide
-                    | BinaryOperator::Modulo
-            ) {
-                *ty = common_ty;
-            } else {
-                *ty = Type::Int;
+                | BinaryOperator::Subtract
+                | BinaryOperator::Multiply
+                | BinaryOperator::Divide
+                | BinaryOperator::Modulo
+                | BinaryOperator::BitAnd
+                | BinaryOperator::BitOr
+                | BinaryOperator::BitXor => {
+                    *ty = common_ty;
+                }
+                _ => {
+                    *ty = Type::Int;
+                }
             }
 
             Ok(expr.clone())
