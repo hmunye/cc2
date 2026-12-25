@@ -26,6 +26,7 @@ impl From<ConstantValue> for StaticInit {
         match c {
             ConstantValue::Int(i) => StaticInit::Int(i),
             ConstantValue::Long(i) => StaticInit::Long(i),
+            _ => todo!(),
         }
     }
 }

@@ -705,6 +705,7 @@ fn generate_mir_operand<'a>(val: &'a ir::Value<'_>) -> Operand<'a> {
         ir::Value::Constant(v) => match v {
             types::ConstantValue::Int(i) => Operand::Imm(c_long::from(*i)),
             types::ConstantValue::Long(i) => Operand::Imm(*i),
+            _ => todo!(),
         },
         ir::Value::Var { ident } => Operand::Symbol {
             ident: ident.borrow(),
@@ -782,6 +783,7 @@ fn ir_value_to_size(val: &ir::Value<'_>, table: &SymbolTable) -> Size {
         ir::Value::Constant(v) => match v {
             types::ConstantValue::Int(_) => Size::Longword,
             types::ConstantValue::Long(_) => Size::Quadword,
+            _ => todo!(),
         },
         ir::Value::Var { ident } => symbol_to_size(ident, table),
     }

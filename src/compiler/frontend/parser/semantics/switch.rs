@@ -65,10 +65,12 @@ impl<'a> SwitchResolver<'a> {
                     Type::Int => ConstantValue::Int(match v {
                         ConstantValue::Int(i) => *i,
                         ConstantValue::Long(i) => *i as c_int,
+                        _ => todo!(),
                     }),
                     Type::Long => ConstantValue::Long(match v {
                         ConstantValue::Int(i) => c_long::from(*i),
                         ConstantValue::Long(i) => *i,
+                        _ => todo!(),
                     }),
                     Type::Fn { .. } => unreachable!("switch expression must have an integer type"),
                 };

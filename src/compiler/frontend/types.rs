@@ -1,4 +1,4 @@
-use std::ffi::{c_int, c_long};
+use std::ffi::{c_int, c_long, c_uint, c_ulong};
 use std::fmt;
 
 use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
@@ -51,6 +51,10 @@ pub enum ConstantValue {
     Int(c_int),
     /// Signed 64-bit integer constant.
     Long(c_long),
+    /// Unsigned 32-bit integer constant.
+    UInt(c_uint),
+    /// Unsigned 64-bit integer constant.
+    ULong(c_ulong),
 }
 
 impl ConstantValue {
@@ -58,6 +62,7 @@ impl ConstantValue {
         match self {
             Self::Int(_) => Type::Int,
             Self::Long(_) => Type::Long,
+            _ => todo!(),
         }
     }
 
@@ -65,6 +70,7 @@ impl ConstantValue {
         match self {
             Self::Int(i) => i as i64,
             Self::Long(i) => i,
+            _ => todo!(),
         }
     }
 }
@@ -74,6 +80,8 @@ impl fmt::Display for ConstantValue {
         match self {
             Self::Int(i) => write!(f, "{i}"),
             Self::Long(i) => write!(f, "{i}"),
+            Self::UInt(i) => write!(f, "{i}"),
+            Self::ULong(i) => write!(f, "{i}"),
         }
     }
 }

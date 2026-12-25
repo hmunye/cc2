@@ -2,7 +2,7 @@
 //!
 //! Compiler pass that tokenizes a _C_ translation unit.
 
-use std::ffi::{c_int, c_long};
+use std::ffi::{c_int, c_long, c_uint, c_ulong};
 use std::fmt;
 use std::path::Path;
 use std::range::Range;
@@ -30,6 +30,8 @@ pub enum Reserved {
     Default,
     Static,
     Extern,
+    Signed,
+    Unsigned,
 }
 
 impl Reserved {
@@ -52,6 +54,8 @@ impl Reserved {
             Reserved::Default => "default",
             Reserved::Static => "static",
             Reserved::Extern => "extern",
+            Reserved::Signed => "signed",
+            Reserved::Unsigned => "unsigned",
         }
     }
 
@@ -74,6 +78,8 @@ impl Reserved {
             "default" => Some(Reserved::Default),
             "static" => Some(Reserved::Static),
             "extern" => Some(Reserved::Extern),
+            "signed" => Some(Reserved::Signed),
+            "unsigned" => Some(Reserved::Unsigned),
             _ => None,
         }
     }
@@ -434,52 +440,64 @@ impl<'a> Lexer<'a> {
 
         let token = self.ctx.from_src(Range::from(token_start..self.cur));
 
-        let int = if matches!(self.first(), b'l' | b'L') {
-            self.cur += 1;
+        let invalid_suffix = |this: &mut Self, suffix_start: usize| {
+            let suffix_len = suffix_start - token_start;
 
-            if self.has_next() && (self.first().is_ascii_alphabetic() || self.first() == b'_') {
-                let suffix_start = self.cur - 1;
-                let suffix_len = suffix_start - token_start;
-
-                while self.has_next()
-                    && (self.first().is_ascii_alphabetic() || self.first() == b'_')
-                {
-                    self.cur += 1;
-                }
-
-                let suffix = self.ctx.from_src(Range::from(suffix_start..self.cur));
-                let line_content = self.ctx.from_src(Range::from(self.bol..self.line_end));
-
-                return Err(fmt_token_err!(
-                    self.ctx.in_path.display(),
-                    self.line,
-                    col + suffix_len,
-                    suffix,
-                    suffix.len() - 1,
-                    line_content,
-                    "invalid suffix '{suffix}' on integer constant"
-                ));
+            while this.has_next() && (this.first().is_ascii_alphabetic() || this.first() == b'_') {
+                this.cur += 1;
             }
 
-            let Ok(i) = token.parse::<c_long>() else {
-                return Err(fmt_token_err!(
-                    self.ctx.in_path.display(),
-                    self.line,
-                    col,
-                    token,
-                    token.len() - 1,
-                    self.ctx.from_src(Range::from(self.bol..self.line_end)),
-                    "integer constant is too large for type `long` (64-bit signed)"
-                ));
-            };
+            let suffix = this.ctx.from_src(Range::from(suffix_start..this.cur));
+            let line_content = this.ctx.from_src(Range::from(this.bol..this.line_end));
 
-            ConstantValue::Long(i)
-        } else {
-            match token.parse::<c_int>() {
-                Ok(i) => ConstantValue::Int(i),
-                Err(_) => match token.parse::<c_long>() {
-                    Ok(l) => ConstantValue::Long(l),
-                    Err(_) => {
+            fmt_token_err!(
+                this.ctx.in_path.display(),
+                this.line,
+                col + suffix_len,
+                suffix,
+                suffix.len() - 1,
+                line_content,
+                "invalid suffix '{suffix}' on integer constant"
+            )
+        };
+
+        let i = match self.first() {
+            b'l' | b'L' => {
+                self.cur += 1;
+
+                if self.has_next()
+                    && (self.first().is_ascii_alphabetic() || self.first() == b'_')
+                    && !matches!(self.first(), b'u' | b'U')
+                {
+                    return Err(invalid_suffix(self, self.cur - 1));
+                }
+
+                if self.has_next() && matches!(self.first(), b'u' | b'U') {
+                    self.cur += 1;
+
+                    if self.has_next()
+                        && (self.first().is_ascii_alphabetic() || self.first() == b'_')
+                    {
+                        return Err(invalid_suffix(self, self.cur - 2));
+                    }
+
+                    // TODO: unsigned long
+                    let Ok(i) = token.parse::<c_ulong>() else {
+                        return Err(fmt_token_err!(
+                            self.ctx.in_path.display(),
+                            self.line,
+                            col,
+                            token,
+                            token.len() - 1,
+                            self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                            "integer constant is too large for type `long` (64-bit unsigned)"
+                        ));
+                    };
+
+                    ConstantValue::ULong(i)
+                } else {
+                    // TODO: signed long
+                    let Ok(i) = token.parse::<c_long>() else {
                         return Err(fmt_token_err!(
                             self.ctx.in_path.display(),
                             self.line,
@@ -489,13 +507,89 @@ impl<'a> Lexer<'a> {
                             self.ctx.from_src(Range::from(self.bol..self.line_end)),
                             "integer constant is too large for type `long` (64-bit signed)"
                         ));
+                    };
+
+                    ConstantValue::Long(i)
+                }
+            }
+            b'u' | b'U' => {
+                self.cur += 1;
+
+                if self.has_next()
+                    && (self.first().is_ascii_alphabetic() || self.first() == b'_')
+                    && !matches!(self.first(), b'l' | b'L')
+                {
+                    return Err(invalid_suffix(self, self.cur - 1));
+                }
+
+                if self.has_next() && matches!(self.first(), b'l' | b'L') {
+                    self.cur += 1;
+
+                    if self.has_next()
+                        && (self.first().is_ascii_alphabetic() || self.first() == b'_')
+                    {
+                        return Err(invalid_suffix(self, self.cur - 2));
                     }
-                },
+
+                    // TODO: unsigned long
+                    let Ok(i) = token.parse::<c_ulong>() else {
+                        return Err(fmt_token_err!(
+                            self.ctx.in_path.display(),
+                            self.line,
+                            col,
+                            token,
+                            token.len() - 1,
+                            self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                            "integer constant is too large for type `long` (64-bit unsigned)"
+                        ));
+                    };
+
+                    ConstantValue::ULong(i)
+                } else {
+                    // TODO: unsigned int
+                    match token.parse::<c_uint>() {
+                        Ok(i) => ConstantValue::UInt(i),
+                        Err(_) => match token.parse::<c_ulong>() {
+                            Ok(l) => ConstantValue::ULong(l),
+                            Err(_) => {
+                                return Err(fmt_token_err!(
+                                    self.ctx.in_path.display(),
+                                    self.line,
+                                    col,
+                                    token,
+                                    token.len() - 1,
+                                    self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                                    "integer constant is too large for type `long` (64-bit unsigned)"
+                                ));
+                            }
+                        },
+                    }
+                }
+            }
+            _ => {
+                // TODO: signed int
+                match token.parse::<c_int>() {
+                    Ok(i) => ConstantValue::Int(i),
+                    Err(_) => match token.parse::<c_long>() {
+                        Ok(l) => ConstantValue::Long(l),
+                        Err(_) => {
+                            return Err(fmt_token_err!(
+                                self.ctx.in_path.display(),
+                                self.line,
+                                col,
+                                token,
+                                token.len() - 1,
+                                self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                                "integer constant is too large for type `long` (64-bit signed)"
+                            ));
+                        }
+                    },
+                }
             }
         };
 
         Ok(Token {
-            ty: TokenType::Constant(int),
+            ty: TokenType::Constant(i),
             location: self.token_location(col),
         })
     }
@@ -601,7 +695,7 @@ impl<'a> Lexer<'a> {
     /// Returns `true` if the byte at the current cursor position represents a
     /// valid constant suffix.
     const fn is_valid_suffix(&self) -> bool {
-        matches!(self.first(), b'l' | b'L')
+        matches!(self.first(), b'l' | b'L' | b'u' | b'U')
     }
 }
 
