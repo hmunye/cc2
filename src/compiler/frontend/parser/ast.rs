@@ -338,11 +338,13 @@ impl Statement<'_> {
             } => {
                 let init_fmt = match &**init {
                     ForInit::Decl(decl) => format!("Decl: {decl}"),
-                    ForInit::Expr(expr) => expr.as_ref().map_or_default(ToString::to_string),
+                    ForInit::Expr(expr) => {
+                        expr.as_ref().map_or_else(String::new, ToString::to_string)
+                    }
                 };
 
-                let cond_fmt = cond.as_ref().map_or_default(ToString::to_string);
-                let post_fmt = post.as_ref().map_or_default(ToString::to_string);
+                let cond_fmt = cond.as_ref().map_or_else(String::new, ToString::to_string);
+                let post_fmt = post.as_ref().map_or_else(String::new, ToString::to_string);
 
                 writeln!(
                     f,
