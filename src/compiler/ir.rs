@@ -105,6 +105,22 @@ pub enum Instruction<'a> {
         src: Value<'a>,
         dst: Value<'a>,
     },
+    DoubleToInt {
+        src: Value<'a>,
+        dst: Value<'a>,
+    },
+    DoubleToUInt {
+        src: Value<'a>,
+        dst: Value<'a>,
+    },
+    IntToDouble {
+        src: Value<'a>,
+        dst: Value<'a>,
+    },
+    UIntToDouble {
+        src: Value<'a>,
+        dst: Value<'a>,
+    },
     Unary {
         op: UnaryOperator,
         src: Value<'a>,
@@ -176,7 +192,11 @@ impl fmt::Display for Instruction<'_> {
             Instruction::Copy { src, dst }
             | Instruction::SignExtend { src, dst }
             | Instruction::Truncate { src, dst }
-            | Instruction::ZeroExtend { src, dst } => {
+            | Instruction::ZeroExtend { src, dst }
+            | Instruction::DoubleToInt { src, dst }
+            | Instruction::DoubleToUInt { src, dst }
+            | Instruction::IntToDouble { src, dst }
+            | Instruction::UIntToDouble { src, dst } => {
                 let src_str = format!("{src}");
                 let len = src_str.len();
 
@@ -188,6 +208,10 @@ impl fmt::Display for Instruction<'_> {
                     Instruction::SignExtend { .. } => "SignExtend",
                     Instruction::Truncate { .. } => "Truncate",
                     Instruction::ZeroExtend { .. } => "ZeroExtend",
+                    Instruction::DoubleToInt { .. } => "DoubleToInt",
+                    Instruction::DoubleToUInt { .. } => "DoubleToUInt",
+                    Instruction::IntToDouble { .. } => "IntToDouble",
+                    Instruction::UIntToDouble { .. } => "UIntToDouble",
                     _ => unreachable!(),
                 };
 
@@ -758,26 +782,54 @@ fn generate_ir_value<'a>(
 
             let dst = builder.new_var(ty.clone(), table);
 
-            if ty.size() == expr_ty.size() {
-                builder.instructions.push(Instruction::Copy {
-                    src,
-                    dst: dst.clone(),
-                });
-            } else if ty.size() < expr_ty.size() {
-                builder.instructions.push(Instruction::Truncate {
-                    src,
-                    dst: dst.clone(),
-                });
-            } else if expr_ty.is_signed() {
-                builder.instructions.push(Instruction::SignExtend {
-                    src,
-                    dst: dst.clone(),
-                });
-            } else {
-                builder.instructions.push(Instruction::ZeroExtend {
-                    src,
-                    dst: dst.clone(),
-                });
+            match (&expr_ty, ty) {
+                (Type::Double, Type::Int | Type::Long) => {
+                    builder.instructions.push(Instruction::DoubleToInt {
+                        src,
+                        dst: dst.clone(),
+                    });
+                }
+                (Type::Double, Type::UInt | Type::ULong) => {
+                    builder.instructions.push(Instruction::DoubleToUInt {
+                        src,
+                        dst: dst.clone(),
+                    });
+                }
+                (Type::Int | Type::Long, Type::Double) => {
+                    builder.instructions.push(Instruction::IntToDouble {
+                        src,
+                        dst: dst.clone(),
+                    });
+                }
+                (Type::UInt | Type::ULong, Type::Double) => {
+                    builder.instructions.push(Instruction::UIntToDouble {
+                        src,
+                        dst: dst.clone(),
+                    });
+                }
+                _ => {
+                    if ty.size() == expr_ty.size() {
+                        builder.instructions.push(Instruction::Copy {
+                            src,
+                            dst: dst.clone(),
+                        });
+                    } else if ty.size() < expr_ty.size() {
+                        builder.instructions.push(Instruction::Truncate {
+                            src,
+                            dst: dst.clone(),
+                        });
+                    } else if expr_ty.is_signed() {
+                        builder.instructions.push(Instruction::SignExtend {
+                            src,
+                            dst: dst.clone(),
+                        });
+                    } else {
+                        builder.instructions.push(Instruction::ZeroExtend {
+                            src,
+                            dst: dst.clone(),
+                        });
+                    }
+                }
             }
 
             dst

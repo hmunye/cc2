@@ -774,6 +774,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                     dst: generate_mir_operand(dst),
                 });
             }
+            _ => todo!(),
         }
     }
 
