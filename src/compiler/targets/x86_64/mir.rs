@@ -111,6 +111,10 @@ pub enum Instruction<'a> {
         src: Operand<'a>,
         dst: Operand<'a>,
     },
+    MovZx {
+        src: Operand<'a>,
+        dst: Operand<'a>,
+    },
     Unary {
         sz: Size,
         op: UnaryOperator,
@@ -128,6 +132,10 @@ pub enum Instruction<'a> {
         lhs: Operand<'a>,
     },
     Idiv {
+        sz: Size,
+        divisor: Operand<'a>,
+    },
+    Div {
         sz: Size,
         divisor: Operand<'a>,
     },
@@ -150,17 +158,20 @@ pub enum Instruction<'a> {
 impl fmt::Display for Instruction<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Instruction::Mov { src, dst, .. } | Instruction::MovSx { src, dst } => {
+            Instruction::Mov { src, dst, .. }
+            | Instruction::MovSx { src, dst }
+            | Instruction::MovZx { src, dst } => {
                 let src_str = format!("{src}");
                 let len = src_str.len();
 
                 let max_width: usize = 32;
                 let width = max_width.saturating_sub(len);
 
-                let inst = if let Instruction::Mov { .. } = self {
-                    "Mov"
-                } else {
-                    "MovSx"
+                let inst = match self {
+                    Instruction::Mov { .. } => "Mov",
+                    Instruction::MovSx { .. } => "MovSx",
+                    Instruction::MovZx { .. } => "MovZx",
+                    _ => unreachable!(),
                 };
 
                 write!(
@@ -202,7 +213,15 @@ impl fmt::Display for Instruction<'_> {
                     width = width
                 )
             }
-            Instruction::Idiv { divisor, .. } => write!(f, "{:<15}{divisor}", "Idiv"),
+            Instruction::Idiv { divisor, .. } | Instruction::Div { divisor, .. } => {
+                let inst = if let Instruction::Idiv { .. } = self {
+                    "Idiv"
+                } else {
+                    "Div"
+                };
+
+                write!(f, "{inst:<15}{divisor}")
+            }
             Instruction::Cdq(..) => write!(f, "Cdq"),
             Instruction::Jmp(target) => write!(f, "{:<15}{target:?}", "Jmp"),
             Instruction::JmpC { code, target } => {
@@ -297,6 +316,28 @@ pub enum CondCode {
     GE,
     L,
     LE,
+    A,
+    AE,
+    B,
+    BE,
+}
+
+impl CondCode {
+    /// Converts signed comparison codes to their unsigned equivalents.
+    pub const fn convert_unsigned(self) -> CondCode {
+        match self {
+            CondCode::G => CondCode::A,
+            CondCode::GE => CondCode::AE,
+            CondCode::L => CondCode::B,
+            CondCode::LE => CondCode::BE,
+            CondCode::E
+            | CondCode::NE
+            | CondCode::A
+            | CondCode::AE
+            | CondCode::B
+            | CondCode::BE => self,
+        }
+    }
 }
 
 impl fmt::Display for CondCode {
@@ -308,6 +349,10 @@ impl fmt::Display for CondCode {
             CondCode::GE => write!(f, "ge"),
             CondCode::L => write!(f, "l"),
             CondCode::LE => write!(f, "le"),
+            CondCode::A => write!(f, "a"),
+            CondCode::AE => write!(f, "ae"),
+            CondCode::B => write!(f, "b"),
+            CondCode::BE => write!(f, "be"),
         }
     }
 }
@@ -330,7 +375,6 @@ pub enum BinaryOperator {
     Xor,
     Shl,
     /// Right-shift (logical).
-    #[allow(unused)]
     Shr,
     /// Right-shift (arithmetic).
     Sar,
@@ -415,7 +459,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                 // for 64-bit targets and `%eax` for 32-bit targets.
                 instructions.extend([
                     Instruction::Mov {
-                        sz: ir_value_to_size(v, table),
+                        sz: ir_value_to_meta(v, table).1,
                         src,
                         dst: Operand::Register(Reg::AX),
                     },
@@ -435,10 +479,15 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                     dst: generate_mir_operand(dst),
                 });
             }
-            ir::Instruction::ZeroExtend { .. } => todo!(),
+            ir::Instruction::ZeroExtend { src, dst } => {
+                instructions.push(Instruction::MovZx {
+                    src: generate_mir_operand(src),
+                    dst: generate_mir_operand(dst),
+                });
+            }
             ir::Instruction::Unary { op, src, dst } => {
-                let src_sz = ir_value_to_size(src, table);
-                let dst_sz = ir_value_to_size(dst, table);
+                let (_, src_sz) = ir_value_to_meta(src, table);
+                let (_, dst_sz) = ir_value_to_meta(dst, table);
 
                 let dst = generate_mir_operand(dst);
 
@@ -483,8 +532,10 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                 }
             }
             ir::Instruction::Binary { op, lhs, rhs, dst } => {
-                let lhs_sz = ir_value_to_size(lhs, table);
-                let dst_sz = ir_value_to_size(dst, table);
+                let (lhs_ty, lhs_sz) = ir_value_to_meta(lhs, table);
+                let (_, dst_sz) = ir_value_to_meta(dst, table);
+
+                let is_signed = lhs_ty.is_signed();
 
                 let dst = generate_mir_operand(dst);
 
@@ -498,23 +549,47 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                             Operand::Register(Reg::DX)
                         };
 
-                        instructions.extend([
-                            Instruction::Mov {
-                                sz: lhs_sz,
-                                src: generate_mir_operand(lhs),
-                                dst: Operand::Register(Reg::AX),
-                            },
-                            Instruction::Cdq(lhs_sz),
-                            Instruction::Idiv {
-                                sz: lhs_sz,
-                                divisor: generate_mir_operand(rhs),
-                            },
-                            Instruction::Mov {
-                                sz: lhs_sz,
-                                src,
-                                dst,
-                            },
-                        ]);
+                        if is_signed {
+                            instructions.extend([
+                                Instruction::Mov {
+                                    sz: lhs_sz,
+                                    src: generate_mir_operand(lhs),
+                                    dst: Operand::Register(Reg::AX),
+                                },
+                                Instruction::Cdq(lhs_sz),
+                                Instruction::Idiv {
+                                    sz: lhs_sz,
+                                    divisor: generate_mir_operand(rhs),
+                                },
+                                Instruction::Mov {
+                                    sz: lhs_sz,
+                                    src,
+                                    dst,
+                                },
+                            ]);
+                        } else {
+                            instructions.extend([
+                                Instruction::Mov {
+                                    sz: lhs_sz,
+                                    src: generate_mir_operand(lhs),
+                                    dst: Operand::Register(Reg::AX),
+                                },
+                                Instruction::Mov {
+                                    sz: lhs_sz,
+                                    src: Operand::Imm(0),
+                                    dst: Operand::Register(Reg::DX),
+                                },
+                                Instruction::Div {
+                                    sz: lhs_sz,
+                                    divisor: generate_mir_operand(rhs),
+                                },
+                                Instruction::Mov {
+                                    sz: lhs_sz,
+                                    src,
+                                    dst,
+                                },
+                            ]);
+                        }
                     }
                     ast::BinaryOperator::OrdGreater
                     | ast::BinaryOperator::OrdLess
@@ -522,7 +597,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                     | ast::BinaryOperator::OrdGreaterEq
                     | ast::BinaryOperator::Eq
                     | ast::BinaryOperator::NotEq => {
-                        let cc = match op {
+                        let mut cc = match op {
                             ast::BinaryOperator::OrdGreater => CondCode::G,
                             ast::BinaryOperator::OrdLess => CondCode::L,
                             ast::BinaryOperator::OrdLessEq => CondCode::LE,
@@ -533,6 +608,10 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                                 "non-relational/equality binary operators should not reach this match arm"
                             ),
                         };
+
+                        if !is_signed {
+                            cc = cc.convert_unsigned();
+                        }
 
                         instructions.extend([
                             Instruction::Cmp {
@@ -549,11 +628,15 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                         ]);
                     }
                     _ => {
-                        let op = ast_to_mir_binop(*op).unwrap_or_else(|| {
+                        let mut op = ast_to_mir_binop(*op).unwrap_or_else(|| {
                             panic!(
                                 "ast::BinaryOperator '{op:?}' could not be converted to mir::BinaryOperator"
                             );
                         });
+
+                        if op == BinaryOperator::Sar && !is_signed {
+                            op = BinaryOperator::Shr;
+                        }
 
                         instructions.extend([
                             Instruction::Mov {
@@ -573,7 +656,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
             }
             ir::Instruction::Copy { src, dst } => {
                 instructions.push(Instruction::Mov {
-                    sz: ir_value_to_size(src, table),
+                    sz: ir_value_to_meta(src, table).1,
                     src: generate_mir_operand(src),
                     dst: generate_mir_operand(dst),
                 });
@@ -591,7 +674,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
 
                 instructions.extend([
                     Instruction::Cmp {
-                        sz: ir_value_to_size(cond, table),
+                        sz: ir_value_to_meta(cond, table).1,
                         rhs: Operand::Imm(0),
                         lhs: generate_mir_operand(cond),
                     },
@@ -628,7 +711,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
 
                 instructions.extend(args.iter().take(6).enumerate().map(|(i, arg)| {
                     Instruction::Mov {
-                        sz: ir_value_to_size(arg, table),
+                        sz: ir_value_to_meta(arg, table).1,
                         src: generate_mir_operand(arg),
                         dst: Operand::Register(regs[i]),
                     }
@@ -640,7 +723,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                     // Additional parameters are passed from the stack in
                     // right-to-left order.
                     for arg in remaining_args.iter().rev() {
-                        let sz = ir_value_to_size(arg, table);
+                        let (_, sz) = ir_value_to_meta(arg, table);
                         let mir_arg = generate_mir_operand(arg);
 
                         match &mir_arg {
@@ -685,7 +768,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                 }
 
                 instructions.push(Instruction::Mov {
-                    sz: ir_value_to_size(dst, table),
+                    sz: ir_value_to_meta(dst, table).1,
                     src: Operand::Register(Reg::AX),
                     dst: generate_mir_operand(dst),
                 });
@@ -737,7 +820,7 @@ fn lower_ir_function_params<'a>(
     let regs = [Reg::DI, Reg::SI, Reg::DX, Reg::CX, Reg::R8, Reg::R9];
     for (i, param) in params.iter().take(6).enumerate() {
         out.push(Instruction::Mov {
-            sz: symbol_to_size(param, table),
+            sz: symbol_to_meta(param, table).1,
             src: Operand::Register(regs[i]),
             dst: Operand::Symbol { ident: param },
         });
@@ -755,7 +838,7 @@ fn lower_ir_function_params<'a>(
 
         for param in remaining_params {
             out.push(Instruction::Mov {
-                sz: symbol_to_size(param, table),
+                sz: symbol_to_meta(param, table).1,
                 src: Operand::Stack(offset),
                 dst: Operand::Symbol { ident: param },
             });
@@ -766,27 +849,35 @@ fn lower_ir_function_params<'a>(
     }
 }
 
-/// Converts the given symbol to its corresponding assembly operand size.
-fn symbol_to_size(ident: &str, table: &SymbolTable) -> Size {
-    match table
+/// Converts the given symbol to its corresponding `Type` and assembly operand
+/// size.
+fn symbol_to_meta(ident: &str, table: &SymbolTable) -> (Type, Size) {
+    let ty = table
         .get(ident)
         .expect("semantic analysis guarantees that the identifier is in the symbol table")
         .ty
-    {
+        .clone();
+
+    let size = match ty {
         Type::Int | Type::UInt => Size::Longword,
         Type::Long | Type::ULong => Size::Quadword,
         Type::Fn { .. } => panic!("function type should not be used as operand"),
-    }
+    };
+
+    (ty, size)
 }
 
-/// Converts the given _IR_ value to its corresponding assembly operand size.
-fn ir_value_to_size(val: &ir::Value<'_>, table: &SymbolTable) -> Size {
+/// Converts the given _IR_ value to its corresponding `Type` and assembly
+/// operand size.
+fn ir_value_to_meta(val: &ir::Value<'_>, table: &SymbolTable) -> (Type, Size) {
     match val {
         ir::Value::Constant(v) => match v {
-            types::ConstantValue::Int(_) | types::ConstantValue::UInt(_) => Size::Longword,
-            types::ConstantValue::Long(_) | types::ConstantValue::ULong(_) => Size::Quadword,
+            types::ConstantValue::Int(_) => (Type::Int, Size::Longword),
+            types::ConstantValue::UInt(_) => (Type::UInt, Size::Longword),
+            types::ConstantValue::Long(_) => (Type::Long, Size::Quadword),
+            types::ConstantValue::ULong(_) => (Type::ULong, Size::Quadword),
         },
-        ir::Value::Var { ident } => symbol_to_size(ident, table),
+        ir::Value::Var { ident } => symbol_to_meta(ident, table),
     }
 }
 
@@ -830,7 +921,9 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
 
     for inst in instructions {
         match inst {
-            Instruction::Mov { src, dst, .. } | Instruction::MovSx { src, dst } => {
+            Instruction::Mov { src, dst, .. }
+            | Instruction::MovSx { src, dst }
+            | Instruction::MovZx { src, dst } => {
                 if let Operand::Symbol { ident } = src {
                     *src = resolve_symbol(ident);
                 }
@@ -862,7 +955,7 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
                     *lhs = resolve_symbol(ident);
                 }
             }
-            Instruction::Idiv { divisor, .. } => {
+            Instruction::Idiv { divisor, .. } | Instruction::Div { divisor, .. } => {
                 if let Operand::Symbol { ident } = divisor {
                     *divisor = resolve_symbol(ident);
                 }
@@ -999,9 +1092,56 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                     (false, false) => unreachable!(),
                 }
             }
-            Instruction::Idiv { sz, divisor } if matches!(divisor, Operand::Imm(_)) => {
+            Instruction::MovZx { src, dst }
+                if dst.is_memory_operand() || matches!(dst, Operand::Register(_)) =>
+            {
+                let src = *src;
+                let dst = *dst;
+
+                if matches!(dst, Operand::Register(_)) {
+                    instructions.splice(
+                        i..=i,
+                        [Instruction::Mov {
+                            sz: Size::Longword,
+                            src,
+                            dst,
+                        }],
+                    );
+                } else {
+                    instructions.splice(
+                        i..=i,
+                        [
+                            Instruction::Mov {
+                                sz: Size::Longword,
+                                src,
+                                dst: Operand::Register(Reg::R11),
+                            },
+                            Instruction::Mov {
+                                sz: Size::Quadword,
+                                src: Operand::Register(Reg::R11),
+                                dst,
+                            },
+                        ],
+                    );
+                }
+            }
+            Instruction::Idiv { sz, divisor } | Instruction::Div { sz, divisor }
+                if matches!(divisor, Operand::Imm(_)) =>
+            {
                 let sz = *sz;
                 let divisor = *divisor;
+
+                let instruction = match instructions[i] {
+                    Instruction::Idiv { .. } => Instruction::Idiv {
+                        sz,
+                        divisor: Operand::Register(Reg::R10),
+                    },
+                    Instruction::Div { .. } => Instruction::Div {
+                        sz,
+                        divisor: Operand::Register(Reg::R10),
+                    },
+                    _ => unreachable!(),
+                };
 
                 instructions.splice(
                     i..=i,
@@ -1011,10 +1151,7 @@ fn legalize_instructions(instructions: &mut Vec<Instruction<'_>>) {
                             src: divisor,
                             dst: Operand::Register(Reg::R10),
                         },
-                        Instruction::Idiv {
-                            sz,
-                            divisor: Operand::Register(Reg::R10),
-                        },
+                        instruction,
                     ],
                 );
             }
@@ -1249,7 +1386,7 @@ const fn ast_to_mir_binop(op: ast::BinaryOperator) -> Option<BinaryOperator> {
         ast::BinaryOperator::BitOr => Some(BinaryOperator::Or),
         ast::BinaryOperator::BitXor => Some(BinaryOperator::Xor),
         ast::BinaryOperator::ShiftLeft => Some(BinaryOperator::Shl),
-        // NOTE: Currently assumes all right shifts are arithmetic.
+        // NOTE: Default to arithmetic right shift.
         ast::BinaryOperator::ShiftRight => Some(BinaryOperator::Sar),
         _ => None,
     }

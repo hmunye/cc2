@@ -246,10 +246,19 @@ fn emit_asm_instruction(
                 emit_asm_operand(lhs, size, false)
             )
         }
-        x86_64::Instruction::Idiv { sz, divisor } => {
+        x86_64::Instruction::Idiv { sz, divisor } | x86_64::Instruction::Div { sz, divisor } => {
             let (size, suffix) = size_and_suffix(*sz);
 
-            format!("idiv{suffix}\t{}", emit_asm_operand(divisor, size, false))
+            let mnemonic = if let x86_64::Instruction::Idiv { .. } = instruction {
+                "idiv"
+            } else {
+                "div"
+            };
+
+            format!(
+                "{mnemonic}{suffix}\t{}",
+                emit_asm_operand(divisor, size, false)
+            )
         }
         x86_64::Instruction::Cdq(sz) => match sz {
             x86_64::Size::Longword => "cdq".into(),
@@ -292,6 +301,9 @@ fn emit_asm_instruction(
         // the stack into `%rip`.
         //
         x86_64::Instruction::Ret => "movq\t%rbp, %rsp\n\tpopq\t%rbp\n\tret".into(),
+        x86_64::Instruction::MovZx { .. } => {
+            panic!("zero-extension should have been lowered to mov instruction(s)")
+        }
         x86_64::Instruction::Label(_) => {
             panic!("labels should not be emitted to textual assembly in this function")
         }

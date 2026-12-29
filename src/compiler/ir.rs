@@ -803,11 +803,14 @@ fn generate_ir_value<'a>(
 
                     let tmp = builder.new_var(ty.clone(), table);
 
-                    #[allow(clippy::match_wildcard_for_single_variants)]
                     let value = match ty {
                         Type::Int => Value::Constant(ConstantValue::Int(1)),
                         Type::Long => Value::Constant(ConstantValue::Long(1)),
-                        _ => unreachable!("increment/decrement requires an integer type"),
+                        Type::UInt => Value::Constant(ConstantValue::UInt(1)),
+                        Type::ULong => Value::Constant(ConstantValue::ULong(1)),
+                        Type::Fn { .. } => {
+                            unreachable!("increment/decrement requires an integer type")
+                        }
                     };
 
                     if *is_prefix {
