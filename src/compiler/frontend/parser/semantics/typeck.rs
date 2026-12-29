@@ -299,9 +299,28 @@ fn resolve_expression<'a>(
             Ok(expr.clone())
         }
         Expression::Unary {
-            ty, op, expr: e, ..
+            ty,
+            op,
+            expr: e,
+            token,
+            ..
         } => {
             **e = resolve_expression(e, ctx, table)?;
+
+            if matches!(e.ty(), Type::Double) && matches!(op, UnaryOperator::Complement) {
+                let tok_str = format!("{token:?}");
+                let line_content = ctx.from_src(token.location.line_span);
+
+                return Err(fmt_token_err!(
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "wrong type argument to bit-complement",
+                ));
+            }
 
             // NOTE: Assumes the placeholder type assigned to expressions is
             // `Type::Int`.
@@ -311,7 +330,13 @@ fn resolve_expression<'a>(
 
             Ok(expr.clone())
         }
-        Expression::Binary { ty, op, lhs, rhs } => {
+        Expression::Binary {
+            ty,
+            op,
+            lhs,
+            rhs,
+            token,
+        } => {
             **lhs = resolve_expression(lhs, ctx, table)?;
             **rhs = resolve_expression(rhs, ctx, table)?;
 
@@ -323,6 +348,25 @@ fn resolve_expression<'a>(
             if matches!(op, BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight) {
                 *ty = lhs.ty();
                 return Ok(expr.clone());
+            }
+
+            if matches!(op, BinaryOperator::Modulo)
+                && (matches!(lhs.ty(), Type::Double) || matches!(rhs.ty(), Type::Double))
+            {
+                let tok_str = format!("{token:?}");
+                let line_content = ctx.from_src(token.location.line_span);
+
+                let types = format!("have '{}' and '{}'", lhs.ty(), rhs.ty()).to_lowercase();
+
+                return Err(fmt_token_err!(
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "invalid operands to binary % ({types})",
+                ));
             }
 
             let common_ty = lhs.ty().common_type(rhs.ty());

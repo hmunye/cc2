@@ -357,7 +357,7 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
                         Type::Long => StaticInit::Long(0),
                         Type::UInt => StaticInit::UInt(0),
                         Type::ULong => StaticInit::ULong(0),
-                        Type::Double => todo!(),
+                        Type::Double => StaticInit::Double(0.0),
                         Type::Fn { .. } => unreachable!(),
                     },
                     // `extern` declaration at file-scope.
@@ -394,7 +394,7 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
                 Type::Long => StaticInit::Long(0),
                 Type::UInt => StaticInit::UInt(0),
                 Type::ULong => StaticInit::ULong(0),
-                Type::Double => todo!(),
+                Type::Double => StaticInit::Double(0.0),
                 Type::Fn { .. } => unreachable!(),
             },
             _ => panic!("block-scope static declarations should be defined"),
@@ -787,6 +787,7 @@ fn generate_ir_value<'a>(
             op,
             expr,
             is_prefix,
+            ..
         } => {
             let dst = builder.new_var(ty.clone(), table);
             let src = generate_ir_value(expr, builder, table);
@@ -862,7 +863,9 @@ fn generate_ir_value<'a>(
 
             dst
         }
-        ast::Expression::Binary { ty, op, lhs, rhs } => {
+        ast::Expression::Binary {
+            ty, op, lhs, rhs, ..
+        } => {
             match op {
                 ast::BinaryOperator::LogAnd | ast::BinaryOperator::LogOr => {
                     let dst = builder.new_var(ty.clone(), table);

@@ -386,12 +386,14 @@ pub enum Expression<'a> {
         op: UnaryOperator,
         expr: Box<Expression<'a>>,
         is_prefix: bool,
+        token: Token<'a>,
     },
     Binary {
         ty: Type,
         op: BinaryOperator,
         lhs: Box<Expression<'a>>,
         rhs: Box<Expression<'a>>,
+        token: Token<'a>,
     },
     Assignment {
         ty: Type,
@@ -1427,6 +1429,7 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     op,
                     lhs: Box::new(lhs.clone()),
                     rhs: Box::new(rhs),
+                    token,
                 };
 
                 lhs = Expression::Assignment {
@@ -1468,6 +1471,7 @@ fn parse_expression<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     op: binop,
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
+                    token,
                 };
             }
         }
@@ -1555,7 +1559,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                             );
 
                             // Consume the postfix increment/decrement operator.
-                            let _ = iter.next();
+                            let tok = iter.next();
 
                             return Ok(Expression::Unary {
                                 // NOTE: Placeholder type; actual type is
@@ -1570,6 +1574,9 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                                     ident: (s.to_string(), token),
                                 }),
                                 is_prefix: false,
+                                token: tok
+                                    .expect("next token should be present")
+                                    .expect("next token should be ok"),
                             });
                         }
                         TokenType::LParen => {
@@ -1641,6 +1648,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     op: unop,
                     expr: Box::new(inner),
                     is_prefix: true,
+                    token,
                 })
             }
             TokenType::LParen => {
@@ -1686,6 +1694,7 @@ fn parse_factor<'a, I: Iterator<Item = Result<Token<'a>>>>(
                             op: unop,
                             expr: Box::new(inner),
                             is_prefix: false,
+                            token,
                         })
                     } else {
                         let tok_str = format!("{token:?}");
@@ -1858,6 +1867,7 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
     let mut is_unsigned = false;
     let mut is_int = false;
     let mut is_long = false;
+    let mut is_double = false;
 
     for token in types {
         match token.ty {
@@ -1877,7 +1887,7 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     ));
                 }
 
-                if is_unsigned {
+                if is_unsigned || is_double {
                     let tok_str = format!("{token:?}");
                     let line_content = ctx.from_src(token.location.line_span);
 
@@ -1910,7 +1920,7 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     ));
                 }
 
-                if is_signed {
+                if is_signed || is_double {
                     let tok_str = format!("{token:?}");
                     let line_content = ctx.from_src(token.location.line_span);
 
@@ -1928,7 +1938,7 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 is_unsigned = true;
             }
             TokenType::Keyword(Reserved::Int) => {
-                if is_int {
+                if is_int || is_double {
                     let tok_str = format!("{token:?}");
                     let line_content = ctx.from_src(token.location.line_span);
 
@@ -1946,7 +1956,7 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
                 is_int = true;
             }
             TokenType::Keyword(Reserved::Long) => {
-                if is_long {
+                if is_long || is_double {
                     let tok_str = format!("{token:?}");
                     let line_content = ctx.from_src(token.location.line_span);
 
@@ -1963,8 +1973,30 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
 
                 is_long = true;
             }
+            TokenType::Keyword(Reserved::Double) => {
+                if is_signed || is_unsigned || is_int || is_long || is_double {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.location.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "two or more data types in declaration specifiers"
+                    ));
+                }
+
+                is_double = true;
+            }
             _ => unreachable!(),
         }
+    }
+
+    if is_double {
+        return Ok(Type::Double);
     }
 
     Ok(match (is_unsigned, is_long) {
@@ -2072,7 +2104,13 @@ const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
 const fn is_type(ty: &TokenType<'_>) -> bool {
     matches!(
         ty,
-        TokenType::Keyword(Reserved::Int | Reserved::Long | Reserved::Unsigned | Reserved::Signed)
+        TokenType::Keyword(
+            Reserved::Int
+                | Reserved::Long
+                | Reserved::Double
+                | Reserved::Unsigned
+                | Reserved::Signed
+        )
     )
 }
 

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::range::Range;
 
 use crate::compiler::frontend::types::ConstantValue;
-use crate::{Context, Result, fmt_token_err};
+use crate::{Context, Result, fmt_token_err, report_token_warn};
 
 /// Reserved keyword defined by the _C17_ standard.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -665,12 +665,44 @@ impl<'a> Lexer<'a> {
 
         let token = self.ctx.from_src(Range::from(token_start..self.cur));
 
-        let d = token
-            .parse::<c_double>()
-            .map_or_else(|_| todo!(), ConstantValue::Double);
+        let Ok(d) = token.parse::<c_double>() else {
+            return Err(fmt_token_err!(
+                self.ctx.in_path.display(),
+                self.line,
+                col,
+                token,
+                token.len() - 1,
+                self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                "invalid floating constant"
+            ));
+        };
+
+        if d.is_infinite() {
+            report_token_warn!(
+                self.ctx.in_path.display(),
+                self.line,
+                col,
+                token,
+                token.len() - 1,
+                self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                "floating constant exceeds range of 'double'"
+            );
+        }
+
+        if d == 0.0 && token.bytes().any(|b| matches!(b, b'1'..=b'9')) {
+            report_token_warn!(
+                self.ctx.in_path.display(),
+                self.line,
+                col,
+                token,
+                token.len() - 1,
+                self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                "floating constant truncated to zero"
+            );
+        }
 
         Ok(Token {
-            ty: TokenType::Constant(d),
+            ty: TokenType::Constant(ConstantValue::Double(d)),
             location: self.token_location(col),
         })
     }

@@ -1,17 +1,18 @@
 use std::collections::HashMap;
-use std::ffi::{c_int, c_long, c_uint, c_ulong};
+use std::ffi::{c_double, c_int, c_long, c_uint, c_ulong};
 use std::fmt;
 
 use crate::compiler::frontend::parser::semantics::resolution::{BindingInfo, BindingKey};
 use crate::compiler::frontend::types::{ConstantValue, Type};
 
 /// Static initializer of a declaration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub enum StaticInit {
     Int(c_int),
     Long(c_long),
     UInt(c_uint),
     ULong(c_ulong),
+    Double(c_double),
 }
 
 impl StaticInit {
@@ -21,6 +22,7 @@ impl StaticInit {
             StaticInit::Long(i) => i,
             StaticInit::UInt(i) => i as c_long,
             StaticInit::ULong(i) => i.cast_signed(),
+            StaticInit::Double(i) => i as c_long,
         }
     }
 }
@@ -32,10 +34,25 @@ impl From<ConstantValue> for StaticInit {
             ConstantValue::Long(i) => StaticInit::Long(i),
             ConstantValue::UInt(i) => StaticInit::UInt(i),
             ConstantValue::ULong(i) => StaticInit::ULong(i),
-            ConstantValue::Double(_) => todo!(),
+            ConstantValue::Double(i) => StaticInit::Double(i),
         }
     }
 }
+
+impl PartialEq for StaticInit {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(l0), Self::Int(r0)) => l0 == r0,
+            (Self::Long(l0), Self::Long(r0)) => l0 == r0,
+            (Self::UInt(l0), Self::UInt(r0)) => l0 == r0,
+            (Self::ULong(l0), Self::ULong(r0)) => l0 == r0,
+            (Self::Double(l0), Self::Double(r0)) => l0.to_bits() == r0.to_bits(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for StaticInit {}
 
 impl fmt::Display for StaticInit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -44,6 +61,7 @@ impl fmt::Display for StaticInit {
             StaticInit::Long(i) => write!(f, "{i}"),
             StaticInit::UInt(i) => write!(f, "{i}"),
             StaticInit::ULong(i) => write!(f, "{i}"),
+            StaticInit::Double(i) => write!(f, "{i}"),
         }
     }
 }

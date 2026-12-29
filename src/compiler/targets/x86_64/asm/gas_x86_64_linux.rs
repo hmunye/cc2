@@ -79,6 +79,7 @@ pub fn emit_assembly(
                 let (size, directive) = match init {
                     StaticInit::Int(_) | StaticInit::UInt(_) => (4, ".long"),
                     StaticInit::Long(_) | StaticInit::ULong(_) => (8, ".quad"),
+                    StaticInit::Double(_) => todo!(),
                 };
 
                 if init.as_c_long() == 0 {

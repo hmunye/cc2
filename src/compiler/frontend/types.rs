@@ -21,6 +21,10 @@ impl Type {
             return self;
         }
 
+        if self == Type::Double || ty == Type::Double {
+            return Type::Double;
+        }
+
         if self.size() == ty.size() {
             if self.is_signed() {
                 return ty;
@@ -114,11 +118,11 @@ impl ConstantValue {
 impl PartialEq for ConstantValue {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Int(a), Self::Int(b)) => a == b,
-            (Self::Long(a), Self::Long(b)) => a == b,
-            (Self::UInt(a), Self::UInt(b)) => a == b,
-            (Self::ULong(a), Self::ULong(b)) => a == b,
-            (Self::Double(a), Self::Double(b)) => a.to_bits() == b.to_bits(),
+            (Self::Int(l0), Self::Int(r0)) => l0 == r0,
+            (Self::Long(l0), Self::Long(r0)) => l0 == r0,
+            (Self::UInt(l0), Self::UInt(r0)) => l0 == r0,
+            (Self::ULong(l0), Self::ULong(r0)) => l0 == r0,
+            (Self::Double(l0), Self::Double(r0)) => l0.to_bits() == r0.to_bits(),
             _ => false,
         }
     }
