@@ -8,6 +8,63 @@ Tiny C Compiler (_C17_)
 [![MIT Licensed](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/hmunye/cc2/blob/main/LICENSE)
 [![Dependency Status](https://deps.rs/repo/github/hmunye/cc2/status.svg)](https://deps.rs/repo/github/hmunye/cc2)
 
+## Compiler Features
+
+- **Types:** `int`, `long`, `signed`, `unsigned`, `void` (function parameter)
+- **Functions:** Definitions and declarations
+- **Declarations:** Local and global variables, block scoping, shadowing, `extern` and `static` linkage, static and automatic storage duration
+- **Statements:** `return`, `if`/`else`, `goto`, labels, compound statements, `for`, `do`/`while`, `break`, `continue`, `switch`/`case`/`default`, empty statements (`;`)
+- **Expressions:**
+  - **Unary:** `-`, `!`, `~`, `++`, `--`
+  - **Arithmetic:** `+`, `-`, `*`, `/`, `%`
+  - **Bitwise:** `&`, `|`, `^`, `<<`, `>>`
+  - **Logical:** `&&`, `||`
+  - **Comparison:** `<`, `<=`, `>`, `>=`, `==`, `!=`
+  - **Assignment:** `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`
+  - **Other:** Conditional (`?:`) operator, function calls, integer constants, variables.
+
+## Testing
+
+Compiler is tested against an external test suite: [nlsandler/writing-a-c-compiler-tests/](https://github.com/nlsandler/writing-a-c-compiler-tests).
+
+## Quick Start
+
+Clone the repository and build the project:
+
+```bash
+git clone https://github.com/hmunye/cc2.git
+cd cc2
+cargo build --release
+```
+
+Display the available command-line options:
+
+```bash
+./target/release/cc2 --help
+```
+
+Alternatively, install the compiler using Cargo:
+
+```bash
+cargo install --path .
+cc2 --help
+```
+
+### Example: `hello_world.c`
+
+1. Compile the source file with `cc2`, using `-p` to preprocess using `cpp`:
+
+```bash
+./target/release/cc2 hello_world.c -p
+```
+
+2. Assemble, link, and run the executable:
+
+```bash
+gcc hello_world.s -o hello_world
+./hello_world
+```
+
 ## License
 
 This project is licensed under the [MIT License].
