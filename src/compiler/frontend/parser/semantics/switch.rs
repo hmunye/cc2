@@ -4,7 +4,7 @@
 //! `case`/`default` labels.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_int, c_long, c_uint, c_ulong};
+use std::ffi::{c_double, c_int, c_long, c_uint, c_ulong};
 
 use crate::compiler::frontend::ast::{
     AST, Block, BlockItem, Declaration, Expression, LabeledStatement, Statement, SwitchCase,
@@ -67,24 +67,36 @@ impl<'a> SwitchResolver<'a> {
                         ConstantValue::Long(i) => *i as c_int,
                         ConstantValue::UInt(i) => i.cast_signed(),
                         ConstantValue::ULong(i) => *i as c_int,
+                        ConstantValue::Double(i) => *i as c_int,
                     }),
                     Type::Long => ConstantValue::Long(match v {
                         ConstantValue::Int(i) => c_long::from(*i),
                         ConstantValue::Long(i) => *i,
                         ConstantValue::UInt(i) => c_long::from(*i),
                         ConstantValue::ULong(i) => i.cast_signed(),
+                        ConstantValue::Double(i) => *i as c_long,
                     }),
                     Type::UInt => ConstantValue::UInt(match v {
                         ConstantValue::Int(i) => i.cast_unsigned(),
                         ConstantValue::Long(i) => *i as c_uint,
                         ConstantValue::UInt(i) => *i,
                         ConstantValue::ULong(i) => *i as c_uint,
+                        ConstantValue::Double(i) => *i as c_uint,
                     }),
                     Type::ULong => ConstantValue::ULong(match v {
                         ConstantValue::Int(i) => *i as c_ulong,
                         ConstantValue::Long(i) => i.cast_unsigned(),
                         ConstantValue::UInt(i) => c_ulong::from(*i),
                         ConstantValue::ULong(i) => *i,
+                        ConstantValue::Double(i) => *i as c_ulong,
+                    }),
+                    #[allow(clippy::cast_precision_loss)]
+                    Type::Double => ConstantValue::Double(match v {
+                        ConstantValue::Int(i) => c_double::from(*i),
+                        ConstantValue::Long(i) => *i as c_double,
+                        ConstantValue::UInt(i) => c_double::from(*i),
+                        ConstantValue::ULong(i) => *i as c_double,
+                        ConstantValue::Double(i) => *i,
                     }),
                     Type::Fn { .. } => unreachable!("switch expression must have an integer type"),
                 };

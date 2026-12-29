@@ -428,6 +428,7 @@ pub fn generate_mir<'a>(ir: &'a IR<'_>, table: &SymbolTable) -> MIRx86<'a> {
                 let align = match ty {
                     Type::Int | Type::UInt => 4,
                     Type::Long | Type::ULong => 8,
+                    Type::Double => todo!(),
                     Type::Fn { .. } => unreachable!(),
                 };
 
@@ -791,6 +792,7 @@ fn generate_mir_operand<'a>(val: &'a ir::Value<'_>) -> Operand<'a> {
             types::ConstantValue::Long(i) => Operand::Imm(*i),
             types::ConstantValue::UInt(i) => Operand::Imm(c_long::from(*i)),
             types::ConstantValue::ULong(i) => Operand::Imm(i.cast_signed()),
+            types::ConstantValue::Double(_) => todo!(),
         },
         ir::Value::Var { ident } => Operand::Symbol {
             ident: ident.borrow(),
@@ -861,6 +863,7 @@ fn symbol_to_meta(ident: &str, table: &SymbolTable) -> (Type, Size) {
     let size = match ty {
         Type::Int | Type::UInt => Size::Longword,
         Type::Long | Type::ULong => Size::Quadword,
+        Type::Double => todo!(),
         Type::Fn { .. } => panic!("function type should not be used as operand"),
     };
 
@@ -876,6 +879,7 @@ fn ir_value_to_meta(val: &ir::Value<'_>, table: &SymbolTable) -> (Type, Size) {
             types::ConstantValue::UInt(_) => (Type::UInt, Size::Longword),
             types::ConstantValue::Long(_) => (Type::Long, Size::Quadword),
             types::ConstantValue::ULong(_) => (Type::ULong, Size::Quadword),
+            types::ConstantValue::Double(_) => todo!(),
         },
         ir::Value::Var { ident } => symbol_to_meta(ident, table),
     }
@@ -902,6 +906,7 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
                     let (size, align) = match &info.ty {
                         Type::Int | Type::UInt => (4, 4),
                         Type::Long | Type::ULong => (8, 8),
+                        Type::Double => todo!(),
                         Type::Fn { .. } => unreachable!(),
                     };
 

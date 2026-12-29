@@ -32,6 +32,7 @@ impl From<ConstantValue> for StaticInit {
             ConstantValue::Long(i) => StaticInit::Long(i),
             ConstantValue::UInt(i) => StaticInit::UInt(i),
             ConstantValue::ULong(i) => StaticInit::ULong(i),
+            ConstantValue::Double(_) => todo!(),
         }
     }
 }

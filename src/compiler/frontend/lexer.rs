@@ -2,7 +2,7 @@
 //!
 //! Compiler pass that tokenizes a _C_ translation unit.
 
-use std::ffi::{c_int, c_long, c_uint, c_ulong};
+use std::ffi::{c_double, c_int, c_long, c_uint, c_ulong};
 use std::fmt;
 use std::path::Path;
 use std::range::Range;
@@ -15,6 +15,7 @@ use crate::{Context, Result, fmt_token_err};
 pub enum Reserved {
     Int,
     Long,
+    Double,
     Void,
     Return,
     If,
@@ -39,6 +40,7 @@ impl Reserved {
         match self {
             Reserved::Int => "int",
             Reserved::Long => "long",
+            Reserved::Double => "double",
             Reserved::Void => "void",
             Reserved::Return => "return",
             Reserved::If => "if",
@@ -63,6 +65,7 @@ impl Reserved {
         match s {
             "int" => Some(Reserved::Int),
             "long" => Some(Reserved::Long),
+            "double" => Some(Reserved::Double),
             "void" => Some(Reserved::Void),
             "return" => Some(Reserved::Return),
             "if" => Some(Reserved::If),
@@ -416,6 +419,10 @@ impl<'a> Lexer<'a> {
             self.cur += 1;
         }
 
+        if matches!(self.first(), b'.' | b'e' | b'E') {
+            return self.consume_floating_point_constant(col, token_start);
+        }
+
         if (self.first().is_ascii_alphabetic() || self.first() == b'_') && !self.is_valid_suffix() {
             let const_len = self.cur - token_start;
             let const_end = self.cur;
@@ -587,6 +594,87 @@ impl<'a> Lexer<'a> {
         })
     }
 
+    /// Consumes a floating-point constant, returning the corresponding token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the constant has an invalid suffix or cannot be
+    /// parsed.
+    fn consume_floating_point_constant(
+        &mut self,
+        col: usize,
+        token_start: usize,
+    ) -> Result<Token<'a>> {
+        if self.first() == b'.' {
+            self.cur += 1;
+
+            while self.has_next() && self.first().is_ascii_digit() {
+                self.cur += 1;
+            }
+        }
+
+        if matches!(self.first(), b'e' | b'E') {
+            self.cur += 1;
+
+            if matches!(self.first(), b'+' | b'-') {
+                self.cur += 1;
+            }
+
+            let exp_start = self.cur;
+
+            while self.has_next() && self.first().is_ascii_digit() {
+                self.cur += 1;
+            }
+
+            if self.cur == exp_start {
+                let token = self.ctx.from_src(Range::from(token_start..self.cur));
+
+                return Err(fmt_token_err!(
+                    self.ctx.in_path.display(),
+                    self.line,
+                    col,
+                    token,
+                    token.len() - 1,
+                    self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                    "exponent has no digits"
+                ));
+            }
+        }
+
+        if self.first().is_ascii_alphabetic() || matches!(self.first(), b'_' | b'.') {
+            let const_len = self.cur - token_start;
+            let const_end = self.cur;
+
+            while self.has_next() && (self.first().is_ascii_alphabetic() || self.first() == b'_') {
+                self.cur += 1;
+            }
+
+            let suffix = self.ctx.from_src(Range::from(const_end..self.cur));
+            let line_content = self.ctx.from_src(Range::from(self.bol..self.line_end));
+
+            return Err(fmt_token_err!(
+                self.ctx.in_path.display(),
+                self.line,
+                col + const_len,
+                suffix,
+                suffix.len() - 1,
+                line_content,
+                "invalid suffix '{suffix}' on floating constant"
+            ));
+        }
+
+        let token = self.ctx.from_src(Range::from(token_start..self.cur));
+
+        let d = token
+            .parse::<c_double>()
+            .map_or_else(|_| todo!(), ConstantValue::Double);
+
+        Ok(Token {
+            ty: TokenType::Constant(d),
+            location: self.token_location(col),
+        })
+    }
+
     /// Consumes a preprocessor line directive of the following form:
     ///
     /// ```text
@@ -715,6 +803,9 @@ impl<'a> Iterator for Lexer<'a> {
                 b'\t' | b'\x0C' | b'\r' | b' ' => self.consume_whitespace(),
                 b'0'..=b'9' => return Some(self.consume_constant()),
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => return Some(Ok(self.consume_ident())),
+                b'.' => {
+                    return Some(self.consume_floating_point_constant(col, self.cur));
+                }
                 b'#' => {
                     if let Err(err) = self.consume_line_directive() {
                         return Some(Err(err));

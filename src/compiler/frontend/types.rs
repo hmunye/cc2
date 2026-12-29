@@ -1,5 +1,5 @@
-use std::ffi::{c_int, c_long, c_uint, c_ulong};
-use std::fmt;
+use std::ffi::{c_double, c_int, c_long, c_uint, c_ulong};
+use std::{fmt, mem};
 
 use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
 
@@ -10,6 +10,7 @@ pub enum Type {
     Long,
     UInt,
     ULong,
+    Double,
     Fn { params: Vec<Type>, ret: Box<Type> },
 }
 
@@ -32,15 +33,16 @@ impl Type {
     }
 
     /// Returns the size of the `Type` in bytes.
-    pub fn size(&self) -> u32 {
+    pub fn size(&self) -> usize {
         match self {
-            Type::Int | Type::UInt => c_int::BITS / 8,
-            Type::Long | Type::ULong => c_long::BITS / 8,
+            Type::Int | Type::UInt => mem::size_of::<c_int>(),
+            Type::Long | Type::ULong => mem::size_of::<c_long>(),
+            Type::Double => mem::size_of::<c_double>(),
             Type::Fn { .. } => unreachable!(),
         }
     }
 
-    /// Returns `true` if `self` is a signed integer type.
+    /// Returns `true` if `self` is a signed integral type.
     pub const fn is_signed(&self) -> bool {
         matches!(self, Type::Int | Type::Long)
     }
@@ -53,6 +55,7 @@ impl<'a> TryFrom<Token<'a>> for Type {
         match token.ty {
             TokenType::Keyword(Reserved::Int) => Ok(Self::Int),
             TokenType::Keyword(Reserved::Long) => Ok(Self::Long),
+            TokenType::Keyword(Reserved::Double) => Ok(Self::Double),
             _ => Err(token),
         }
     }
@@ -65,13 +68,14 @@ impl fmt::Display for Type {
             Type::Long => write!(f, "Long"),
             Type::UInt => write!(f, "Unsigned Int"),
             Type::ULong => write!(f, "Unsigned Long"),
+            Type::Double => write!(f, "Double"),
             Type::Fn { .. } => write!(f, "Fn"),
         }
     }
 }
 
 /// Value of a _C_ constant.
-#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub enum ConstantValue {
     /// Signed 32-bit integer constant.
     Int(c_int),
@@ -81,6 +85,8 @@ pub enum ConstantValue {
     UInt(c_uint),
     /// Unsigned 64-bit integer constant.
     ULong(c_ulong),
+    /// Double-precision floating-point constant.
+    Double(c_double),
 }
 
 impl ConstantValue {
@@ -90,6 +96,7 @@ impl ConstantValue {
             Self::Long(_) => Type::Long,
             Self::UInt(_) => Type::UInt,
             Self::ULong(_) => Type::ULong,
+            Self::Double(_) => Type::Double,
         }
     }
 
@@ -99,6 +106,36 @@ impl ConstantValue {
             Self::Long(i) => i,
             Self::UInt(i) => i as c_long,
             Self::ULong(i) => i.cast_signed(),
+            Self::Double(i) => i as c_long,
+        }
+    }
+}
+
+impl PartialEq for ConstantValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Long(a), Self::Long(b)) => a == b,
+            (Self::UInt(a), Self::UInt(b)) => a == b,
+            (Self::ULong(a), Self::ULong(b)) => a == b,
+            (Self::Double(a), Self::Double(b)) => a.to_bits() == b.to_bits(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ConstantValue {}
+
+impl std::hash::Hash for ConstantValue {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        mem::discriminant(self).hash(state);
+
+        match self {
+            Self::Int(value) => value.hash(state),
+            Self::Long(value) => value.hash(state),
+            Self::UInt(value) => value.hash(state),
+            Self::ULong(value) => value.hash(state),
+            Self::Double(value) => value.to_bits().hash(state),
         }
     }
 }
@@ -110,6 +147,7 @@ impl fmt::Display for ConstantValue {
             Self::Long(i) => write!(f, "{i}"),
             Self::UInt(i) => write!(f, "{i}"),
             Self::ULong(i) => write!(f, "{i}"),
+            Self::Double(i) => write!(f, "{i}"),
         }
     }
 }

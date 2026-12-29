@@ -357,6 +357,7 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
                         Type::Long => StaticInit::Long(0),
                         Type::UInt => StaticInit::UInt(0),
                         Type::ULong => StaticInit::ULong(0),
+                        Type::Double => todo!(),
                         Type::Fn { .. } => unreachable!(),
                     },
                     // `extern` declaration at file-scope.
@@ -393,6 +394,7 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
                 Type::Long => StaticInit::Long(0),
                 Type::UInt => StaticInit::UInt(0),
                 Type::ULong => StaticInit::ULong(0),
+                Type::Double => todo!(),
                 Type::Fn { .. } => unreachable!(),
             },
             _ => panic!("block-scope static declarations should be defined"),
@@ -808,6 +810,7 @@ fn generate_ir_value<'a>(
                         Type::Long => Value::Constant(ConstantValue::Long(1)),
                         Type::UInt => Value::Constant(ConstantValue::UInt(1)),
                         Type::ULong => Value::Constant(ConstantValue::ULong(1)),
+                        Type::Double => todo!(),
                         Type::Fn { .. } => {
                             unreachable!("increment/decrement requires an integer type")
                         }
