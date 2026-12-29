@@ -481,7 +481,6 @@ impl<'a> Lexer<'a> {
                         return Err(invalid_suffix(self, self.cur - 2));
                     }
 
-                    // TODO: unsigned long
                     let Ok(i) = token.parse::<c_ulong>() else {
                         return Err(fmt_token_err!(
                             self.ctx.in_path.display(),
@@ -496,7 +495,6 @@ impl<'a> Lexer<'a> {
 
                     ConstantValue::ULong(i)
                 } else {
-                    // TODO: signed long
                     let Ok(i) = token.parse::<c_long>() else {
                         return Err(fmt_token_err!(
                             self.ctx.in_path.display(),
@@ -531,7 +529,6 @@ impl<'a> Lexer<'a> {
                         return Err(invalid_suffix(self, self.cur - 2));
                     }
 
-                    // TODO: unsigned long
                     let Ok(i) = token.parse::<c_ulong>() else {
                         return Err(fmt_token_err!(
                             self.ctx.in_path.display(),
@@ -546,7 +543,6 @@ impl<'a> Lexer<'a> {
 
                     ConstantValue::ULong(i)
                 } else {
-                    // TODO: unsigned int
                     match token.parse::<c_uint>() {
                         Ok(i) => ConstantValue::UInt(i),
                         Err(_) => match token.parse::<c_ulong>() {
@@ -566,26 +562,23 @@ impl<'a> Lexer<'a> {
                     }
                 }
             }
-            _ => {
-                // TODO: signed int
-                match token.parse::<c_int>() {
-                    Ok(i) => ConstantValue::Int(i),
-                    Err(_) => match token.parse::<c_long>() {
-                        Ok(l) => ConstantValue::Long(l),
-                        Err(_) => {
-                            return Err(fmt_token_err!(
-                                self.ctx.in_path.display(),
-                                self.line,
-                                col,
-                                token,
-                                token.len() - 1,
-                                self.ctx.from_src(Range::from(self.bol..self.line_end)),
-                                "integer constant is too large for type `long` (64-bit signed)"
-                            ));
-                        }
-                    },
-                }
-            }
+            _ => match token.parse::<c_int>() {
+                Ok(i) => ConstantValue::Int(i),
+                Err(_) => match token.parse::<c_long>() {
+                    Ok(l) => ConstantValue::Long(l),
+                    Err(_) => {
+                        return Err(fmt_token_err!(
+                            self.ctx.in_path.display(),
+                            self.line,
+                            col,
+                            token,
+                            token.len() - 1,
+                            self.ctx.from_src(Range::from(self.bol..self.line_end)),
+                            "integer constant is too large for type `long` (64-bit signed)"
+                        ));
+                    }
+                },
+            },
         };
 
         Ok(Token {
@@ -612,7 +605,7 @@ impl<'a> Lexer<'a> {
             panic!("decimal-line should be an integer constant");
         };
 
-        let line = line.as_i64();
+        let line = line.as_c_long();
         debug_assert!(line >= 0);
 
         // Preprocessor prologue directive; skip the entire line.

@@ -77,11 +77,11 @@ pub fn emit_assembly(
                 };
 
                 let (size, directive) = match init {
-                    StaticInit::Int(_) => (4, ".long"),
-                    StaticInit::Long(_) => (8, ".quad"),
+                    StaticInit::Int(_) | StaticInit::UInt(_) => (4, ".long"),
+                    StaticInit::Long(_) | StaticInit::ULong(_) => (8, ".quad"),
                 };
 
-                if init.as_i64() == 0 {
+                if init.as_c_long() == 0 {
                     if emit_global.is_empty() {
                         // Zero-initialized internal variables are emitted as
                         // common symbols.

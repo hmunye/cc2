@@ -349,6 +349,8 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
                     SymbolState::Tentative => match info.ty {
                         Type::Int => StaticInit::Int(0),
                         Type::Long => StaticInit::Long(0),
+                        Type::UInt => StaticInit::UInt(0),
+                        Type::ULong => StaticInit::ULong(0),
                         Type::Fn { .. } => unreachable!(),
                     },
                     // `extern` declaration at file-scope.
@@ -383,6 +385,8 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
             SymbolState::Defined => match info.ty {
                 Type::Int => StaticInit::Int(0),
                 Type::Long => StaticInit::Long(0),
+                Type::UInt => StaticInit::UInt(0),
+                Type::ULong => StaticInit::ULong(0),
                 Type::Fn { .. } => unreachable!(),
             },
             _ => panic!("block-scope static declarations should be defined"),

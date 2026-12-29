@@ -382,8 +382,8 @@ pub fn generate_mir<'a>(ir: &'a IR<'_>, table: &SymbolTable) -> MIRx86<'a> {
                 is_global,
             } => {
                 let align = match ty {
-                    Type::Int => 4,
-                    Type::Long => 8,
+                    Type::Int | Type::UInt => 4,
+                    Type::Long | Type::ULong => 8,
                     Type::Fn { .. } => unreachable!(),
                 };
 
@@ -705,7 +705,8 @@ fn generate_mir_operand<'a>(val: &'a ir::Value<'_>) -> Operand<'a> {
         ir::Value::Constant(v) => match v {
             types::ConstantValue::Int(i) => Operand::Imm(c_long::from(*i)),
             types::ConstantValue::Long(i) => Operand::Imm(*i),
-            _ => todo!(),
+            types::ConstantValue::UInt(i) => Operand::Imm(c_long::from(*i)),
+            types::ConstantValue::ULong(i) => Operand::Imm(i.cast_signed()),
         },
         ir::Value::Var { ident } => Operand::Symbol {
             ident: ident.borrow(),
@@ -771,8 +772,8 @@ fn symbol_to_size(ident: &str, table: &SymbolTable) -> Size {
         .expect("semantic analysis guarantees that the identifier is in the symbol table")
         .ty
     {
-        Type::Int => Size::Longword,
-        Type::Long => Size::Quadword,
+        Type::Int | Type::UInt => Size::Longword,
+        Type::Long | Type::ULong => Size::Quadword,
         Type::Fn { .. } => panic!("function type should not be used as operand"),
     }
 }
@@ -781,9 +782,8 @@ fn symbol_to_size(ident: &str, table: &SymbolTable) -> Size {
 fn ir_value_to_size(val: &ir::Value<'_>, table: &SymbolTable) -> Size {
     match val {
         ir::Value::Constant(v) => match v {
-            types::ConstantValue::Int(_) => Size::Longword,
-            types::ConstantValue::Long(_) => Size::Quadword,
-            _ => todo!(),
+            types::ConstantValue::Int(_) | types::ConstantValue::UInt(_) => Size::Longword,
+            types::ConstantValue::Long(_) | types::ConstantValue::ULong(_) => Size::Quadword,
         },
         ir::Value::Var { ident } => symbol_to_size(ident, table),
     }
@@ -808,8 +808,8 @@ fn resolve_symbols(instructions: &mut Vec<Instruction<'_>>, table: &SymbolTable)
                 Entry::Occupied(entry) => *entry.get(),
                 Entry::Vacant(entry) => {
                     let (size, align) = match &info.ty {
-                        Type::Int => (4, 4),
-                        Type::Long => (8, 8),
+                        Type::Int | Type::UInt => (4, 4),
+                        Type::Long | Type::ULong => (8, 8),
                         Type::Fn { .. } => unreachable!(),
                     };
 

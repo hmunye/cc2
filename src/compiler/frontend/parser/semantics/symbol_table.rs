@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::ffi::{c_int, c_long};
+use std::ffi::{c_int, c_long, c_uint, c_ulong};
 use std::fmt;
 
 use crate::compiler::frontend::parser::semantics::resolution::{BindingInfo, BindingKey};
@@ -10,13 +10,17 @@ use crate::compiler::frontend::types::{ConstantValue, Type};
 pub enum StaticInit {
     Int(c_int),
     Long(c_long),
+    UInt(c_uint),
+    ULong(c_ulong),
 }
 
 impl StaticInit {
-    pub const fn as_i64(self) -> i64 {
+    pub const fn as_c_long(self) -> c_long {
         match self {
-            StaticInit::Int(i) => i as i64,
+            StaticInit::Int(i) => i as c_long,
             StaticInit::Long(i) => i,
+            StaticInit::UInt(i) => i as c_long,
+            StaticInit::ULong(i) => i.cast_signed(),
         }
     }
 }
@@ -26,7 +30,8 @@ impl From<ConstantValue> for StaticInit {
         match c {
             ConstantValue::Int(i) => StaticInit::Int(i),
             ConstantValue::Long(i) => StaticInit::Long(i),
-            _ => todo!(),
+            ConstantValue::UInt(i) => StaticInit::UInt(i),
+            ConstantValue::ULong(i) => StaticInit::ULong(i),
         }
     }
 }
@@ -36,6 +41,8 @@ impl fmt::Display for StaticInit {
         match self {
             StaticInit::Int(i) => write!(f, "{i}"),
             StaticInit::Long(i) => write!(f, "{i}"),
+            StaticInit::UInt(i) => write!(f, "{i}"),
+            StaticInit::ULong(i) => write!(f, "{i}"),
         }
     }
 }

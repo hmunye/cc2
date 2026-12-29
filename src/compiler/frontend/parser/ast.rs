@@ -1820,36 +1820,62 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
     ctx: &Context<'_>,
     iter: &mut std::iter::Peekable<I>,
 ) -> Result<Type> {
-    if let Some(token) = iter.next().transpose()? {
-        let ty = match Type::try_from(token) {
-            Ok(ty) => ty,
-            Err(t) => {
-                let tok_str = format!("{t:?}");
-                let line_content = ctx.from_src(token.location.line_span);
+    let mut types = vec![];
 
-                return Err(fmt_token_err!(
-                    token.location.file_path.display(),
-                    token.location.line,
-                    token.location.col,
-                    tok_str,
-                    tok_str.len() - 1,
-                    line_content,
-                    "unknown type name '{tok_str}'"
-                ));
-            }
-        };
+    while let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+        if is_type(&token.ty) {
+            types.push(*token);
 
-        if let Some(token) = iter.peek().map(Result::as_ref).transpose()?
-            && let Ok(next_ty) = Type::try_from(*token)
-        {
-            let token = *token;
-
-            // Consume the next "type" token.
+            // Consume the "type" specifier.
             let _ = iter.next();
+        } else {
+            break;
+        }
+    }
 
-            return match (ty, next_ty) {
-                (Type::Int, Type::Long) | (Type::Long, Type::Int) => Ok(Type::Long),
-                _ => {
+    if types.is_empty() {
+        if let Some(token) = iter.peek().map(Result::as_ref).transpose()? {
+            let tok_str = format!("{token:?}");
+            let line_content = ctx.from_src(token.location.line_span);
+
+            return Err(fmt_token_err!(
+                token.location.file_path.display(),
+                token.location.line,
+                token.location.col,
+                tok_str,
+                tok_str.len() - 1,
+                line_content,
+                "unknown type name '{tok_str}'"
+            ));
+        } else {
+            return Err(fmt_err!(ctx.program, "expected '<type>' at end of input"));
+        }
+    }
+
+    let mut is_signed = false;
+    let mut is_unsigned = false;
+    let mut is_int = false;
+    let mut is_long = false;
+
+    for token in types {
+        match token.ty {
+            TokenType::Keyword(Reserved::Signed) => {
+                if is_signed {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.location.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "duplicate 'signed'"
+                    ));
+                }
+
+                if is_unsigned {
                     let tok_str = format!("{token:?}");
                     let line_content = ctx.from_src(token.location.line_span);
 
@@ -1863,13 +1889,88 @@ fn parse_type<'a, I: Iterator<Item = Result<Token<'a>>>>(
                         "two or more data types in declaration specifiers"
                     ));
                 }
-            };
-        }
 
-        Ok(ty)
-    } else {
-        Err(fmt_err!(ctx.program, "expected '<type>' at end of input"))
+                is_signed = true;
+            }
+            TokenType::Keyword(Reserved::Unsigned) => {
+                if is_unsigned {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.location.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "duplicate 'unsigned'"
+                    ));
+                }
+
+                if is_signed {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.location.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "two or more data types in declaration specifiers"
+                    ));
+                }
+
+                is_unsigned = true;
+            }
+            TokenType::Keyword(Reserved::Int) => {
+                if is_int {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.location.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "two or more data types in declaration specifiers"
+                    ));
+                }
+
+                is_int = true;
+            }
+            TokenType::Keyword(Reserved::Long) => {
+                if is_long {
+                    let tok_str = format!("{token:?}");
+                    let line_content = ctx.from_src(token.location.line_span);
+
+                    return Err(fmt_token_err!(
+                        token.location.file_path.display(),
+                        token.location.line,
+                        token.location.col,
+                        tok_str,
+                        tok_str.len() - 1,
+                        line_content,
+                        "two or more data types in declaration specifiers"
+                    ));
+                }
+
+                is_long = true;
+            }
+            _ => unreachable!(),
+        }
     }
+
+    Ok(match (is_unsigned, is_long) {
+        (true, false) => Type::UInt,
+        (true, true) => Type::ULong,
+        (false, true) => Type::Long,
+        (false, false) => Type::Int,
+    })
 }
 
 /// Advance the `Token` iterator if it matches the expected token type.
@@ -1967,7 +2068,10 @@ const fn ty_to_binop(ty: &TokenType<'_>) -> Option<BinaryOperator> {
 
 /// Returns `true` if `ty` represents a valid _C_ data type.
 const fn is_type(ty: &TokenType<'_>) -> bool {
-    matches!(ty, TokenType::Keyword(Reserved::Int | Reserved::Long))
+    matches!(
+        ty,
+        TokenType::Keyword(Reserved::Int | Reserved::Long | Reserved::Unsigned | Reserved::Signed)
+    )
 }
 
 /// Returns `true` if `ty` represents a valid _C_ specifier.

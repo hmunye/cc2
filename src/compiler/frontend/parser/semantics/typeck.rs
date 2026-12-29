@@ -325,7 +325,7 @@ fn resolve_expression<'a>(
                 return Ok(expr.clone());
             }
 
-            let common_ty = lhs.ty().common_type(&rhs.ty());
+            let common_ty = lhs.ty().common_type(rhs.ty());
 
             **lhs = lhs.clone().cast_to(common_ty.clone());
             **rhs = rhs.clone().cast_to(common_ty.clone());
@@ -371,7 +371,7 @@ fn resolve_expression<'a>(
             **second = resolve_expression(second, ctx, table)?;
             **third = resolve_expression(third, ctx, table)?;
 
-            let common_ty = second.ty().common_type(&third.ty());
+            let common_ty = second.ty().common_type(third.ty());
 
             **second = second.clone().cast_to(common_ty.clone());
             **third = third.clone().cast_to(common_ty.clone());

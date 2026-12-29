@@ -8,16 +8,34 @@ use crate::compiler::frontend::lexer::{Reserved, Token, TokenType};
 pub enum Type {
     Int,
     Long,
+    UInt,
+    ULong,
     Fn { params: Vec<Type>, ret: Box<Type> },
 }
 
 impl Type {
     /// Returns the common `Type` between `self` and `ty`.
-    pub fn common_type(&self, ty: &Type) -> Type {
-        match (self, &ty) {
-            (Type::Int, Type::Int) => Type::Int,
-            (Type::Int | Type::Long, Type::Long) | (Type::Long, Type::Int) => Type::Long,
-            _ => panic!("no common type for {self:?} and {ty:?}"),
+    pub fn common_type(self, ty: Type) -> Type {
+        if self == ty {
+            return self;
+        }
+
+        if self.size() == ty.size() {
+            if matches!(self, Type::Int | Type::Long) {
+                return ty;
+            } else {
+                return self;
+            }
+        }
+
+        if self.size() > ty.size() { self } else { ty }
+    }
+
+    fn size(&self) -> u32 {
+        match self {
+            Type::Int | Type::UInt => c_int::BITS / 8,
+            Type::Long | Type::ULong => c_long::BITS / 8,
+            Type::Fn { .. } => unreachable!(),
         }
     }
 }
@@ -39,6 +57,8 @@ impl fmt::Display for Type {
         match self {
             Type::Int => write!(f, "Int"),
             Type::Long => write!(f, "Long"),
+            Type::UInt => write!(f, "Unsigned Int"),
+            Type::ULong => write!(f, "Unsigned Long"),
             Type::Fn { .. } => write!(f, "Fn"),
         }
     }
@@ -62,15 +82,17 @@ impl ConstantValue {
         match self {
             Self::Int(_) => Type::Int,
             Self::Long(_) => Type::Long,
-            _ => todo!(),
+            Self::UInt(_) => Type::UInt,
+            Self::ULong(_) => Type::ULong,
         }
     }
 
-    pub const fn as_i64(self) -> i64 {
+    pub const fn as_c_long(self) -> c_long {
         match self {
-            Self::Int(i) => i as i64,
+            Self::Int(i) => i as c_long,
             Self::Long(i) => i,
-            _ => todo!(),
+            Self::UInt(i) => i as c_long,
+            Self::ULong(i) => i.cast_signed(),
         }
     }
 }

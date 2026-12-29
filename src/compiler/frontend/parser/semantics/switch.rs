@@ -4,7 +4,7 @@
 //! `case`/`default` labels.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_int, c_long};
+use std::ffi::{c_int, c_long, c_uint, c_ulong};
 
 use crate::compiler::frontend::ast::{
     AST, Block, BlockItem, Declaration, Expression, LabeledStatement, Statement, SwitchCase,
@@ -65,12 +65,26 @@ impl<'a> SwitchResolver<'a> {
                     Type::Int => ConstantValue::Int(match v {
                         ConstantValue::Int(i) => *i,
                         ConstantValue::Long(i) => *i as c_int,
-                        _ => todo!(),
+                        ConstantValue::UInt(i) => i.cast_signed(),
+                        ConstantValue::ULong(i) => *i as c_int,
                     }),
                     Type::Long => ConstantValue::Long(match v {
                         ConstantValue::Int(i) => c_long::from(*i),
                         ConstantValue::Long(i) => *i,
-                        _ => todo!(),
+                        ConstantValue::UInt(i) => c_long::from(*i),
+                        ConstantValue::ULong(i) => i.cast_signed(),
+                    }),
+                    Type::UInt => ConstantValue::UInt(match v {
+                        ConstantValue::Int(i) => i.cast_unsigned(),
+                        ConstantValue::Long(i) => *i as c_uint,
+                        ConstantValue::UInt(i) => *i,
+                        ConstantValue::ULong(i) => *i as c_uint,
+                    }),
+                    Type::ULong => ConstantValue::ULong(match v {
+                        ConstantValue::Int(i) => *i as c_ulong,
+                        ConstantValue::Long(i) => i.cast_unsigned(),
+                        ConstantValue::UInt(i) => c_ulong::from(*i),
+                        ConstantValue::ULong(i) => *i,
                     }),
                     Type::Fn { .. } => unreachable!("switch expression must have an integer type"),
                 };
