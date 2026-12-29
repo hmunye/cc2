@@ -435,6 +435,7 @@ fn generate_mir_function<'a>(f: &'a ir::Function<'_>, table: &SymbolTable) -> Fu
                     dst: generate_mir_operand(dst),
                 });
             }
+            ir::Instruction::ZeroExtend { .. } => todo!(),
             ir::Instruction::Unary { op, src, dst } => {
                 let src_sz = ir_value_to_size(src, table);
                 let dst_sz = ir_value_to_size(dst, table);

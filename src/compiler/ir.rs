@@ -101,6 +101,10 @@ pub enum Instruction<'a> {
         src: Value<'a>,
         dst: Value<'a>,
     },
+    ZeroExtend {
+        src: Value<'a>,
+        dst: Value<'a>,
+    },
     Unary {
         op: UnaryOperator,
         src: Value<'a>,
@@ -171,7 +175,8 @@ impl fmt::Display for Instruction<'_> {
             }
             Instruction::Copy { src, dst }
             | Instruction::SignExtend { src, dst }
-            | Instruction::Truncate { src, dst } => {
+            | Instruction::Truncate { src, dst }
+            | Instruction::ZeroExtend { src, dst } => {
                 let src_str = format!("{src}");
                 let len = src_str.len();
 
@@ -182,6 +187,7 @@ impl fmt::Display for Instruction<'_> {
                     Instruction::Copy { .. } => "Copy",
                     Instruction::SignExtend { .. } => "SignExtend",
                     Instruction::Truncate { .. } => "Truncate",
+                    Instruction::ZeroExtend { .. } => "ZeroExtend",
                     _ => unreachable!(),
                 };
 
@@ -742,19 +748,31 @@ fn generate_ir_value<'a>(
         },
         ast::Expression::Cast { ty, expr } => {
             let src = generate_ir_value(expr, builder, table);
-            if ty == &expr.ty() {
+            let expr_ty = expr.ty();
+
+            if ty == &expr_ty {
                 return src;
             }
 
             let dst = builder.new_var(ty.clone(), table);
 
-            if matches!(ty, Type::Long) {
+            if ty.size() == expr_ty.size() {
+                builder.instructions.push(Instruction::Copy {
+                    src,
+                    dst: dst.clone(),
+                });
+            } else if ty.size() < expr_ty.size() {
+                builder.instructions.push(Instruction::Truncate {
+                    src,
+                    dst: dst.clone(),
+                });
+            } else if expr_ty.is_signed() {
                 builder.instructions.push(Instruction::SignExtend {
                     src,
                     dst: dst.clone(),
                 });
             } else {
-                builder.instructions.push(Instruction::Truncate {
+                builder.instructions.push(Instruction::ZeroExtend {
                     src,
                     dst: dst.clone(),
                 });

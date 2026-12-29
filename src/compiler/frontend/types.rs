@@ -21,7 +21,7 @@ impl Type {
         }
 
         if self.size() == ty.size() {
-            if matches!(self, Type::Int | Type::Long) {
+            if self.is_signed() {
                 return ty;
             } else {
                 return self;
@@ -31,12 +31,18 @@ impl Type {
         if self.size() > ty.size() { self } else { ty }
     }
 
-    fn size(&self) -> u32 {
+    /// Returns the size of the `Type` in bytes.
+    pub fn size(&self) -> u32 {
         match self {
             Type::Int | Type::UInt => c_int::BITS / 8,
             Type::Long | Type::ULong => c_long::BITS / 8,
             Type::Fn { .. } => unreachable!(),
         }
+    }
+
+    /// Returns `true` if `self` is a signed integer type.
+    pub const fn is_signed(&self) -> bool {
+        matches!(self, Type::Int | Type::Long)
     }
 }
 
