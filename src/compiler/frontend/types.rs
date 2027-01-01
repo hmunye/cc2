@@ -110,7 +110,7 @@ impl ConstantValue {
             Self::Long(i) => i,
             Self::UInt(i) => i as c_long,
             Self::ULong(i) => i.cast_signed(),
-            Self::Double(i) => i as c_long,
+            Self::Double(i) => i.to_bits().cast_signed(),
         }
     }
 }

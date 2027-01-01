@@ -69,6 +69,7 @@ pub fn emit_assembly(
                 align,
                 init,
                 is_global,
+                is_const,
             } => {
                 let emit_global = if *is_global {
                     Cow::Owned(format!("\t.globl\t{label}\n"))
@@ -78,12 +79,25 @@ pub fn emit_assembly(
 
                 let (size, directive) = match init {
                     StaticInit::Int(_) | StaticInit::UInt(_) => (4, ".long"),
-                    StaticInit::Long(_) | StaticInit::ULong(_) => (8, ".quad"),
-                    StaticInit::Double(_) => todo!(),
+                    StaticInit::Long(_) | StaticInit::ULong(_) | StaticInit::Double(_) => {
+                        (8, ".quad")
+                    }
                 };
 
-                if init.as_c_long() == 0 {
-                    if emit_global.is_empty() {
+                if *is_const {
+                    let section_emit = if curr_section == ".rodata" {
+                        ""
+                    } else {
+                        curr_section = ".rodata";
+                        "\t.section\t.rodata\n"
+                    };
+
+                    writeln!(
+                        &mut writer,
+                        "{emit_global}{section_emit}\t.align\t{align}\n\t.type\t{label}, @object\n\t.size\t{label}, {size}\n{label}:\n\t{directive}\t{init}",
+                    )?;
+                } else if init.as_c_long() == 0 {
+                    if !is_global {
                         // Zero-initialized internal variables are emitted as
                         // common symbols.
                         //
@@ -178,6 +192,7 @@ fn emit_asm_instruction(
         match sz {
             x86_64::Size::Longword => (4, "l"),
             x86_64::Size::Quadword => (8, "q"),
+            x86_64::Size::Double => (8, "sd"),
         }
     }
 
@@ -196,6 +211,24 @@ fn emit_asm_instruction(
             emit_asm_operand(src, 4, false),
             emit_asm_operand(dst, 8, false)
         ),
+        x86_64::Instruction::Cvttsd2si { sz, src, dst } => {
+            let (size, suffix) = size_and_suffix(*sz);
+
+            format!(
+                "cvttsd2si{suffix}\t{}, {}",
+                emit_asm_operand(src, size, false),
+                emit_asm_operand(dst, size, false)
+            )
+        }
+        x86_64::Instruction::Cvtsi2sd { sz, src, dst } => {
+            let (size, suffix) = size_and_suffix(*sz);
+
+            format!(
+                "cvtsi2sd{suffix}\t{}, {}",
+                emit_asm_operand(src, size, false),
+                emit_asm_operand(dst, size, false)
+            )
+        }
         x86_64::Instruction::Unary { sz, op, dst } => {
             let (size, suffix) = size_and_suffix(*sz);
 
@@ -211,10 +244,11 @@ fn emit_asm_instruction(
         x86_64::Instruction::Binary { sz, op, rhs, dst } => {
             let (size, suffix) = size_and_suffix(*sz);
 
-            let mnemonic = match op {
+            let mut mnemonic = match op {
                 BinaryOperator::Add => "add",
                 BinaryOperator::Sub => "sub",
                 BinaryOperator::Imul => "imul",
+                BinaryOperator::DivDouble => "div",
                 BinaryOperator::And => "and",
                 BinaryOperator::Or => "or",
                 BinaryOperator::Xor => "xor",
@@ -232,8 +266,18 @@ fn emit_asm_instruction(
                 size
             };
 
+            if x86_64::Size::Double == *sz && BinaryOperator::Imul == *op {
+                mnemonic = "mul";
+            }
+
+            let mnemonic = if x86_64::Size::Double == *sz && BinaryOperator::Xor == *op {
+                "xorpd".into()
+            } else {
+                format!("{mnemonic}{suffix}")
+            };
+
             format!(
-                "{mnemonic}{suffix}\t{}, {}",
+                "{mnemonic}\t{}, {}",
                 emit_asm_operand(rhs, rhs_size, false),
                 emit_asm_operand(dst, size, false)
             )
@@ -241,8 +285,14 @@ fn emit_asm_instruction(
         x86_64::Instruction::Cmp { sz, rhs, lhs } => {
             let (size, suffix) = size_and_suffix(*sz);
 
+            let mnemonic = if x86_64::Size::Double == *sz {
+                "comi"
+            } else {
+                "cmp"
+            };
+
             format!(
-                "cmp{suffix}\t{}, {}",
+                "{mnemonic}{suffix}\t{}, {}",
                 emit_asm_operand(rhs, size, false),
                 emit_asm_operand(lhs, size, false)
             )
@@ -264,6 +314,7 @@ fn emit_asm_instruction(
         x86_64::Instruction::Cdq(sz) => match sz {
             x86_64::Size::Longword => "cdq".into(),
             x86_64::Size::Quadword => "cqo".into(),
+            x86_64::Size::Double => unreachable!(),
         },
         x86_64::Instruction::Jmp(label) => format!("jmp\t.L{label}"),
         x86_64::Instruction::JmpC { code, target } => format!("j{code}\t.L{target}"),
@@ -409,6 +460,22 @@ fn emit_asm_operand(op: &x86_64::Operand<'_>, size: u8, use_high_byte: bool) -> 
                 _ => panic!("invalid register size for R11: '{size}'"),
             }
             .to_string(),
+            x86_64::Reg::XMM0 => "%xmm0".to_string(),
+            x86_64::Reg::XMM1 => "%xmm1".to_string(),
+            x86_64::Reg::XMM2 => "%xmm2".to_string(),
+            x86_64::Reg::XMM3 => "%xmm3".to_string(),
+            x86_64::Reg::XMM4 => "%xmm4".to_string(),
+            x86_64::Reg::XMM5 => "%xmm5".to_string(),
+            x86_64::Reg::XMM6 => "%xmm6".to_string(),
+            x86_64::Reg::XMM7 => "%xmm7".to_string(),
+            x86_64::Reg::XMM8 => "%xmm8".to_string(),
+            x86_64::Reg::XMM9 => "%xmm9".to_string(),
+            x86_64::Reg::XMM10 => "%xmm10".to_string(),
+            x86_64::Reg::XMM11 => "%xmm11".to_string(),
+            x86_64::Reg::XMM12 => "%xmm12".to_string(),
+            x86_64::Reg::XMM13 => "%xmm13".to_string(),
+            x86_64::Reg::XMM14 => "%xmm14".to_string(),
+            x86_64::Reg::XMM15 => "%xmm15".to_string(),
             x86_64::Reg::SP => match size {
                 // NOTE: Requires a REX prefix in 64-bit mode, which is emitted
                 // by the assembler.

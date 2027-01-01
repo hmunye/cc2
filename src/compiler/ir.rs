@@ -109,7 +109,7 @@ pub enum Instruction<'a> {
         src: Value<'a>,
         dst: Value<'a>,
     },
-    DoubleToUInt {
+    DoubleToUnsigned {
         src: Value<'a>,
         dst: Value<'a>,
     },
@@ -117,7 +117,7 @@ pub enum Instruction<'a> {
         src: Value<'a>,
         dst: Value<'a>,
     },
-    UIntToDouble {
+    UnsignedToDouble {
         src: Value<'a>,
         dst: Value<'a>,
     },
@@ -194,9 +194,9 @@ impl fmt::Display for Instruction<'_> {
             | Instruction::Truncate { src, dst }
             | Instruction::ZeroExtend { src, dst }
             | Instruction::DoubleToInt { src, dst }
-            | Instruction::DoubleToUInt { src, dst }
+            | Instruction::DoubleToUnsigned { src, dst }
             | Instruction::IntToDouble { src, dst }
-            | Instruction::UIntToDouble { src, dst } => {
+            | Instruction::UnsignedToDouble { src, dst } => {
                 let src_str = format!("{src}");
                 let len = src_str.len();
 
@@ -209,9 +209,9 @@ impl fmt::Display for Instruction<'_> {
                     Instruction::Truncate { .. } => "Truncate",
                     Instruction::ZeroExtend { .. } => "ZeroExtend",
                     Instruction::DoubleToInt { .. } => "DoubleToInt",
-                    Instruction::DoubleToUInt { .. } => "DoubleToUInt",
+                    Instruction::DoubleToUnsigned { .. } => "DoubleToUnsigned",
                     Instruction::IntToDouble { .. } => "IntToDouble",
-                    Instruction::UIntToDouble { .. } => "UIntToDouble",
+                    Instruction::UnsignedToDouble { .. } => "UnsignedToDouble",
                     _ => unreachable!(),
                 };
 
@@ -375,7 +375,11 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
                 info.is_emitted = true;
 
                 let init = match info.state {
-                    SymbolState::Initialized(i) => i,
+                    SymbolState::Initialized(i) => {
+                        let init = i.convert_to(&info.ty);
+                        info.state = SymbolState::Initialized(init);
+                        init
+                    }
                     SymbolState::Tentative => match info.ty {
                         Type::Int => StaticInit::Int(0),
                         Type::Long => StaticInit::Long(0),
@@ -408,11 +412,15 @@ pub fn generate_ir<'a>(ast: &'a ast::AST<'_>, table: &mut SymbolTable) -> IR<'a>
 
     for ident in builder.statics {
         let info = table
-            .get(ident)
+            .get_mut(ident)
             .expect("semantic analysis guarantees that the identifier is in the symbol table");
 
         let init = match info.state {
-            SymbolState::Initialized(i) => i,
+            SymbolState::Initialized(i) => {
+                let init = i.convert_to(&info.ty);
+                info.state = SymbolState::Initialized(init);
+                init
+            }
             SymbolState::Defined => match info.ty {
                 Type::Int => StaticInit::Int(0),
                 Type::Long => StaticInit::Long(0),
@@ -790,7 +798,7 @@ fn generate_ir_value<'a>(
                     });
                 }
                 (Type::Double, Type::UInt | Type::ULong) => {
-                    builder.instructions.push(Instruction::DoubleToUInt {
+                    builder.instructions.push(Instruction::DoubleToUnsigned {
                         src,
                         dst: dst.clone(),
                     });
@@ -802,7 +810,7 @@ fn generate_ir_value<'a>(
                     });
                 }
                 (Type::UInt | Type::ULong, Type::Double) => {
-                    builder.instructions.push(Instruction::UIntToDouble {
+                    builder.instructions.push(Instruction::UnsignedToDouble {
                         src,
                         dst: dst.clone(),
                     });
@@ -863,9 +871,9 @@ fn generate_ir_value<'a>(
                         Type::Long => Value::Constant(ConstantValue::Long(1)),
                         Type::UInt => Value::Constant(ConstantValue::UInt(1)),
                         Type::ULong => Value::Constant(ConstantValue::ULong(1)),
-                        Type::Double => todo!(),
+                        Type::Double => Value::Constant(ConstantValue::Double(1.0)),
                         Type::Fn { .. } => {
-                            unreachable!("increment/decrement requires an integer type")
+                            unreachable!("increment/decrement requires an arithmetic type")
                         }
                     };
 

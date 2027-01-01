@@ -16,13 +16,55 @@ pub enum StaticInit {
 }
 
 impl StaticInit {
+    pub fn convert_to(self, ty: &Type) -> Self {
+        match ty {
+            Type::Int => Self::Int(match self {
+                Self::Int(i) => i,
+                Self::Long(i) => i as c_int,
+                Self::UInt(i) => i.cast_signed(),
+                Self::ULong(i) => i as c_int,
+                Self::Double(i) => i as c_int,
+            }),
+            Type::Long => Self::Long(match self {
+                Self::Int(i) => i.into(),
+                Self::Long(i) => i,
+                Self::UInt(i) => i.into(),
+                Self::ULong(i) => i.cast_signed(),
+                Self::Double(i) => i as c_long,
+            }),
+            Type::UInt => Self::UInt(match self {
+                Self::Int(i) => i as c_uint,
+                Self::Long(i) => i as c_uint,
+                Self::UInt(i) => i,
+                Self::ULong(i) => i as c_uint,
+                Self::Double(i) => i as c_uint,
+            }),
+            Type::ULong => Self::ULong(match self {
+                Self::Int(i) => i as c_ulong,
+                Self::Long(i) => i as c_ulong,
+                Self::UInt(i) => i.into(),
+                Self::ULong(i) => i,
+                Self::Double(i) => i as c_ulong,
+            }),
+            #[allow(clippy::cast_precision_loss)]
+            Type::Double => Self::Double(match self {
+                Self::Int(i) => i.into(),
+                Self::Long(i) => i as c_double,
+                Self::UInt(i) => i.into(),
+                Self::ULong(i) => i as c_double,
+                Self::Double(i) => i,
+            }),
+            Type::Fn { .. } => unreachable!(),
+        }
+    }
+
     pub const fn as_c_long(self) -> c_long {
         match self {
             StaticInit::Int(i) => i as c_long,
             StaticInit::Long(i) => i,
             StaticInit::UInt(i) => i as c_long,
             StaticInit::ULong(i) => i.cast_signed(),
-            StaticInit::Double(i) => i as c_long,
+            StaticInit::Double(i) => i.to_bits().cast_signed(),
         }
     }
 }
@@ -61,7 +103,7 @@ impl fmt::Display for StaticInit {
             StaticInit::Long(i) => write!(f, "{i}"),
             StaticInit::UInt(i) => write!(f, "{i}"),
             StaticInit::ULong(i) => write!(f, "{i}"),
-            StaticInit::Double(i) => write!(f, "{i}"),
+            StaticInit::Double(i) => write!(f, "{}", i.to_bits()),
         }
     }
 }

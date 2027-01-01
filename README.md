@@ -10,7 +10,7 @@ Tiny C Compiler (_C17_)
 
 ## Compiler Features
 
-- **Types:** `int`, `long`, `signed`, `unsigned`, `void` (function parameter)
+- **Types:** `int`, `long`, `signed`, `unsigned`, `double`, `void` (function parameter)
 - **Functions:** Definitions and declarations
 - **Declarations:** Local and global variables, block scoping, shadowing, `extern` and `static` linkage, static and automatic storage duration
 - **Statements:** `return`, `if`/`else`, `goto`, labels, compound statements, `for`, `do`/`while`, `break`, `continue`, `switch`/`case`/`default`, empty statements (`;`)
