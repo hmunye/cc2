@@ -5,6 +5,9 @@ Tiny C Compiler (_C17_)
 > [!WARNING]  
 > This project is experimental and not intended for production use.
 
+> [!NOTE]
+> Currently targets `gas_x86-64_linux` and System V AMD64 ABI. Additional architectures, assemblers, and ABIs may be supported in the future.
+
 [![MIT Licensed](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/hmunye/cc2/blob/main/LICENSE)
 [![Dependency Status](https://deps.rs/repo/github/hmunye/cc2/status.svg)](https://deps.rs/repo/github/hmunye/cc2)
 
