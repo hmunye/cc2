@@ -46,9 +46,14 @@ impl Type {
         }
     }
 
-    /// Returns `true` if `self` is a signed integral type.
+    /// Returns `true` if `self` is a signed integer type.
     pub const fn is_signed(&self) -> bool {
         matches!(self, Type::Int | Type::Long)
+    }
+
+    /// Returns `true` if `self` is an integer type.
+    pub const fn is_integer(&self) -> bool {
+        matches!(self, Type::Int | Type::Long | Type::UInt | Type::ULong)
     }
 }
 

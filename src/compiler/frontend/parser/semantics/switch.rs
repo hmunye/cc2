@@ -232,7 +232,7 @@ fn resolve_statement<'a>(
                 token,
             } => {
                 if let Some((ctx_label, ctx_type)) = resolver.current_switch() {
-                    if Type::Double == expr.ty() {
+                    if !expr.ty().is_integer() {
                         let tok_str = format!("{token:?}");
                         let line_content = ctx.from_src(token.location.line_span);
 
@@ -333,7 +333,7 @@ fn resolve_statement<'a>(
         } => {
             let cond_ty = cond.ty();
 
-            if Type::Double == cond_ty {
+            if !cond_ty.is_integer() {
                 let tok_str = format!("{token:?}");
                 let line_content = ctx.from_src(token.location.line_span);
 
