@@ -4,7 +4,7 @@
 //! `case`/`default` labels.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{c_double, c_int, c_long, c_uint, c_ulong};
+use std::ffi::{c_int, c_long, c_uint, c_ulong};
 
 use crate::compiler::frontend::ast::{
     AST, Block, BlockItem, Declaration, Expression, LabeledStatement, Statement, SwitchCase,
@@ -90,15 +90,9 @@ impl<'a> SwitchResolver<'a> {
                         ConstantValue::ULong(i) => *i,
                         ConstantValue::Double(i) => *i as c_ulong,
                     }),
-                    #[allow(clippy::cast_precision_loss)]
-                    Type::Double => ConstantValue::Double(match v {
-                        ConstantValue::Int(i) => c_double::from(*i),
-                        ConstantValue::Long(i) => *i as c_double,
-                        ConstantValue::UInt(i) => c_double::from(*i),
-                        ConstantValue::ULong(i) => *i as c_double,
-                        ConstantValue::Double(i) => *i,
-                    }),
-                    Type::Fn { .. } => unreachable!("switch expression must have an integer type"),
+                    Type::Double | Type::Fn { .. } => {
+                        unreachable!("switch expression must have an integer type")
+                    }
                 };
 
                 *v
@@ -238,6 +232,21 @@ fn resolve_statement<'a>(
                 token,
             } => {
                 if let Some((ctx_label, ctx_type)) = resolver.current_switch() {
+                    if Type::Double == expr.ty() {
+                        let tok_str = format!("{token:?}");
+                        let line_content = ctx.from_src(token.location.line_span);
+
+                        return Err(fmt_token_err!(
+                            token.location.file_path.display(),
+                            token.location.line,
+                            token.location.col,
+                            tok_str,
+                            tok_str.len() - 1,
+                            line_content,
+                            "case label does not reduce to an integer constant",
+                        ));
+                    }
+
                     if let Some(case_label) =
                         resolver.register_case(ctx_label.as_str(), &ctx_type, expr)
                     {
@@ -320,8 +329,26 @@ fn resolve_statement<'a>(
             cases,
             default_label,
             switch_label,
+            token,
         } => {
-            resolver.enter_switch(switch_label, cond.ty());
+            let cond_ty = cond.ty();
+
+            if Type::Double == cond_ty {
+                let tok_str = format!("{token:?}");
+                let line_content = ctx.from_src(token.location.line_span);
+
+                return Err(fmt_token_err!(
+                    token.location.file_path.display(),
+                    token.location.line,
+                    token.location.col,
+                    tok_str,
+                    tok_str.len() - 1,
+                    line_content,
+                    "switch quantity not an integer",
+                ));
+            }
+
+            resolver.enter_switch(switch_label, cond_ty);
 
             resolve_statement(stmt, ctx, resolver)?;
 

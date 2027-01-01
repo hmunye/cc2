@@ -286,7 +286,7 @@ fn emit_asm_instruction(
             let (size, suffix) = size_and_suffix(*sz);
 
             let mnemonic = if x86_64::Size::Double == *sz {
-                "comi"
+                "ucomi"
             } else {
                 "cmp"
             };

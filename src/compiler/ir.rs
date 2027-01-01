@@ -635,6 +635,7 @@ fn generate_ir_function<'a>(
                 cases,
                 default_label,
                 switch_label,
+                ..
             } => {
                 let lhs = generate_ir_value(cond, builder, table);
 

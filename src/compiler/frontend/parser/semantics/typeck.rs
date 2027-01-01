@@ -340,18 +340,15 @@ fn resolve_expression<'a>(
             **lhs = resolve_expression(lhs, ctx, table)?;
             **rhs = resolve_expression(rhs, ctx, table)?;
 
-            if matches!(op, BinaryOperator::LogAnd | BinaryOperator::LogOr) {
-                *ty = Type::Int;
-                return Ok(expr.clone());
-            }
-
-            if matches!(op, BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight) {
-                *ty = lhs.ty();
-                return Ok(expr.clone());
-            }
-
-            if matches!(op, BinaryOperator::Modulo)
-                && (matches!(lhs.ty(), Type::Double) || matches!(rhs.ty(), Type::Double))
+            if matches!(
+                op,
+                BinaryOperator::Modulo
+                    | BinaryOperator::BitAnd
+                    | BinaryOperator::BitOr
+                    | BinaryOperator::BitXor
+                    | BinaryOperator::ShiftLeft
+                    | BinaryOperator::ShiftRight
+            ) && (matches!(lhs.ty(), Type::Double) || matches!(rhs.ty(), Type::Double))
             {
                 let tok_str = format!("{token:?}");
                 let line_content = ctx.from_src(token.location.line_span);
@@ -365,8 +362,18 @@ fn resolve_expression<'a>(
                     tok_str,
                     tok_str.len() - 1,
                     line_content,
-                    "invalid operands to binary % ({types})",
+                    "invalid operands to binary {op} ({types})",
                 ));
+            }
+
+            if matches!(op, BinaryOperator::LogAnd | BinaryOperator::LogOr) {
+                *ty = Type::Int;
+                return Ok(expr.clone());
+            }
+
+            if matches!(op, BinaryOperator::ShiftLeft | BinaryOperator::ShiftRight) {
+                *ty = lhs.ty();
+                return Ok(expr.clone());
             }
 
             let common_ty = lhs.ty().common_type(rhs.ty());

@@ -263,6 +263,8 @@ pub enum Statement<'a> {
         cases: Vec<SwitchCase<'a>>,
         default_label: Option<String>,
         switch_label: String,
+        /// `switch` keyword token.
+        token: Token<'a>,
     },
     Empty,
 }
@@ -1235,7 +1237,10 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
             }
             TokenType::Keyword(Reserved::Switch) => {
                 // Consume the "switch" token.
-                let _ = iter.next();
+                let token = iter
+                    .next()
+                    .expect("next token should be present")
+                    .expect("next token should be ok");
 
                 expect_token(ctx, iter, TokenType::LParen)?;
                 let expr = parse_expression(ctx, iter, 0)?;
@@ -1250,6 +1255,7 @@ fn parse_statement<'a, I: Iterator<Item = Result<Token<'a>>>>(
                     default_label: None,
                     // Label assigned during the control-flow labeling pass.
                     switch_label: String::new(),
+                    token,
                 })
             }
             TokenType::Keyword(Reserved::Case) => {

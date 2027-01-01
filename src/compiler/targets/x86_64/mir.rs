@@ -376,6 +376,9 @@ pub enum CondCode {
     AE,
     B,
     BE,
+    P,
+    #[allow(unused)]
+    NP,
 }
 
 impl CondCode {
@@ -391,7 +394,9 @@ impl CondCode {
             | CondCode::A
             | CondCode::AE
             | CondCode::B
-            | CondCode::BE => self,
+            | CondCode::BE
+            | CondCode::P
+            | CondCode::NP => self,
         }
     }
 }
@@ -409,6 +414,8 @@ impl fmt::Display for CondCode {
             CondCode::AE => write!(f, "ae"),
             CondCode::B => write!(f, "b"),
             CondCode::BE => write!(f, "be"),
+            CondCode::P => write!(f, "p"),
+            CondCode::NP => write!(f, "np"),
         }
     }
 }
@@ -622,9 +629,13 @@ fn generate_mir_function<'a>(
                         },
                     ]);
                 } else {
+                    // The `.` separator prevents collisions with user-defined
+                    // labels.
                     let lbl_1 = format!("{}.u_to_d.out_of_range.{}", f.ident, lbl_count);
                     lbl_count += 1;
 
+                    // The `.` separator prevents collisions with user-defined
+                    // labels.
                     let lbl_2 = format!("{}.u_to_d.end.{}", f.ident, lbl_count);
                     lbl_count += 1;
 
@@ -708,9 +719,13 @@ fn generate_mir_function<'a>(
                         },
                     ]);
                 } else {
+                    // The `.` separator prevents collisions with user-defined
+                    // labels.
                     let lbl_1 = format!("{}.d_to_u.out_of_range.{}", f.ident, lbl_count);
                     lbl_count += 1;
 
+                    // The `.` separator prevents collisions with user-defined
+                    // labels.
                     let lbl_2 = format!("{}.d_to_u.end.{}", f.ident, lbl_count);
                     lbl_count += 1;
 
@@ -777,6 +792,11 @@ fn generate_mir_function<'a>(
 
                 if matches!(op, ast::UnaryOperator::Not) {
                     if Type::Double == src_ty {
+                        // The `.` separator prevents collisions with
+                        // user-defined labels.
+                        let label = format!("{}.not.end.{}", f.ident, lbl_count);
+                        lbl_count += 1;
+
                         instructions.extend([
                             Instruction::Binary {
                                 sz: src_sz,
@@ -794,10 +814,15 @@ fn generate_mir_function<'a>(
                                 src: Operand::Imm(0),
                                 dst: dst.clone(),
                             },
+                            Instruction::JmpC {
+                                code: CondCode::P,
+                                target: Cow::Owned(label.clone()),
+                            },
                             Instruction::SetC {
                                 code: CondCode::E,
                                 dst,
                             },
+                            Instruction::Label(Cow::Owned(label)),
                         ]);
                     } else {
                         instructions.extend([
@@ -974,8 +999,63 @@ fn generate_mir_function<'a>(
                                 src: Operand::Imm(0),
                                 dst: dst.clone(),
                             },
-                            Instruction::SetC { code: cc, dst },
                         ]);
+
+                        if Type::Double == lhs_ty {
+                            match cc {
+                                CondCode::B | CondCode::BE | CondCode::E => {
+                                    // The `.` separator prevents collisions
+                                    // with user-defined labels.
+                                    let label = format!("{}.cmp.end.{}", f.ident, lbl_count);
+                                    lbl_count += 1;
+
+                                    instructions.extend([
+                                        Instruction::JmpC {
+                                            code: CondCode::P,
+                                            target: Cow::Owned(label.clone()),
+                                        },
+                                        Instruction::SetC { code: cc, dst },
+                                        Instruction::Label(Cow::Owned(label)),
+                                    ]);
+                                }
+                                CondCode::NE => {
+                                    // The `.` separator prevents collisions
+                                    // with user-defined labels.
+                                    let true_label = format!("{}.cmp.true.{}", f.ident, lbl_count);
+                                    lbl_count += 1;
+
+                                    // The `.` separator prevents collisions
+                                    // with user-defined labels.
+                                    let end_label = format!("{}.cmp.end.{}", f.ident, lbl_count);
+                                    lbl_count += 1;
+
+                                    instructions.extend([
+                                        Instruction::JmpC {
+                                            code: CondCode::P,
+                                            target: Cow::Owned(true_label.clone()),
+                                        },
+                                        Instruction::SetC {
+                                            code: CondCode::NE,
+                                            dst: dst.clone(),
+                                        },
+                                        Instruction::Jmp(Cow::Owned(end_label.clone())),
+                                        Instruction::Label(Cow::Owned(true_label)),
+                                        Instruction::Mov {
+                                            sz: dst_sz,
+                                            src: Operand::Imm(1),
+                                            dst,
+                                        },
+                                        Instruction::Label(Cow::Owned(end_label)),
+                                    ]);
+                                }
+                                CondCode::A | CondCode::AE => {
+                                    instructions.push(Instruction::SetC { code: cc, dst });
+                                }
+                                _ => unreachable!("unexpected floating-point condition code"),
+                            }
+                        } else {
+                            instructions.push(Instruction::SetC { code: cc, dst });
+                        }
                     }
                     _ => {
                         let mut op = ast_to_mir_binop(*op).unwrap_or_else(|| {
@@ -1037,11 +1117,37 @@ fn generate_mir_function<'a>(
                             rhs: generate_mir_operand(cond, pool),
                             lhs: Operand::Register(Reg::XMM0),
                         },
-                        Instruction::JmpC {
-                            code,
-                            target: Cow::Borrowed(target.as_str()),
-                        },
                     ]);
+
+                    if CondCode::E == code {
+                        // The `.` separator prevents collisions with
+                        // user-defined labels.
+                        let label = format!("{}.jz.end.{}", f.ident, lbl_count);
+                        lbl_count += 1;
+
+                        instructions.extend([
+                            Instruction::JmpC {
+                                code: CondCode::P,
+                                target: Cow::Owned(label.clone()),
+                            },
+                            Instruction::JmpC {
+                                code: CondCode::E,
+                                target: Cow::Borrowed(target.as_str()),
+                            },
+                            Instruction::Label(Cow::Owned(label)),
+                        ]);
+                    } else {
+                        instructions.extend([
+                            Instruction::JmpC {
+                                code: CondCode::P,
+                                target: Cow::Borrowed(target.as_str()),
+                            },
+                            Instruction::JmpC {
+                                code: CondCode::NE,
+                                target: Cow::Borrowed(target.as_str()),
+                            },
+                        ]);
+                    }
                 } else {
                     instructions.extend([
                         Instruction::Cmp {
